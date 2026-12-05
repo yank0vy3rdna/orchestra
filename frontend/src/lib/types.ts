@@ -26,6 +26,7 @@ export type Settings = {
   git_author_name: string;
   git_author_email: string;
   default_model: string;
+  default_effort: string;
   public_url: string;
   limits: Limits;
   claude_ok: boolean;
@@ -44,6 +45,8 @@ export type Project = {
   setup_script: string;
   instructions: string;
   docker_enabled: boolean;
+  model: string;
+  effort: string;
   server_ids: number[];
   mcp_ids: number[];
   created_at: number;
@@ -97,6 +100,8 @@ export type Session = {
   claude_session_id: string;
   tg_thread_id: number;
   pr_url: string;
+  model: string;
+  effort: string;
   total_cost_usd: number;
   queued_prompts: number;
   created_at: number;

@@ -66,3 +66,22 @@ func TestContextAndFiles(t *testing.T) {
 		t.Errorf("env: %s", env)
 	}
 }
+
+func TestFirstNonEmpty(t *testing.T) {
+	if firstNonEmpty("", "opus", "sonnet") != "opus" || firstNonEmpty("", "", "") != "" || firstNonEmpty("fable", "opus") != "fable" {
+		t.Fatal("precedence broken")
+	}
+}
+
+func TestClaudeArgs(t *testing.T) {
+	a := strings.Join(claudeArgs(&sessionEnv{Model: "opus", Effort: "high"}, "abc", true), " ")
+	for _, want := range []string{"--model opus", "--effort high", "--resume abc", "--dangerously-skip-permissions"} {
+		if !strings.Contains(a, want) {
+			t.Errorf("missing %q in %s", want, a)
+		}
+	}
+	b := strings.Join(claudeArgs(&sessionEnv{}, "id1", false), " ")
+	if strings.Contains(b, "--model") || strings.Contains(b, "--effort") || !strings.Contains(b, "--session-id id1") {
+		t.Errorf("defaults: %s", b)
+	}
+}

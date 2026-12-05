@@ -82,6 +82,11 @@ func (s *Server) handleSaveProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.DefaultBranch = strings.TrimSpace(p.DefaultBranch)
+	p.Model = strings.TrimSpace(p.Model)
+	if err := validModel(p.Model, p.Effort); err != nil {
+		fail(w, err)
+		return
+	}
 	if err := s.store.SaveProject(&p); err != nil {
 		fail(w, err)
 		return

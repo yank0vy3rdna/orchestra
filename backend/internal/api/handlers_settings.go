@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/subtle"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -170,6 +171,7 @@ func (s *Server) settingsView() map[string]any {
 		"git_author_name":   s.store.Get(store.KeyGitAuthorName),
 		"git_author_email":  s.store.Get(store.KeyGitAuthorEmail),
 		"default_model":     s.store.Get(store.KeyDefaultModel),
+		"default_effort":    s.store.Get(store.KeyDefaultEffort),
 		"public_url":        s.store.Get(store.KeyPublicURL),
 		"limits":            s.store.Limits(),
 		"claude_ok":         s.store.Has(store.KeyClaudeToken),
@@ -188,6 +190,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		GitAuthorName  *string       `json:"git_author_name"`
 		GitAuthorEmail *string       `json:"git_author_email"`
 		DefaultModel   *string       `json:"default_model"`
+		DefaultEffort  *string       `json:"default_effort"`
 		PublicURL      *string       `json:"public_url"`
 		Limits         *store.Limits `json:"limits"`
 	}
@@ -204,6 +207,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, badRequest("locale must be en or ru"))
 		return
 	}
+	if err := validModel(deref(req.DefaultModel), deref(req.DefaultEffort)); err != nil {
+		fail(w, err)
+		return
+	}
+	set(store.KeyDefaultEffort, req.DefaultEffort)
 	set(store.KeyLocale, req.Locale)
 	set(store.KeyGitAuthorName, req.GitAuthorName)
 	set(store.KeyGitAuthorEmail, req.GitAuthorEmail)
@@ -454,4 +462,25 @@ func (s *Server) handleTelegramDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bot.Reload()
 	ok(w, s.bot.Status())
+}
+
+var modelRe = regexp.MustCompile(`^[A-Za-z0-9._\[\]-]*$`)
+
+var efforts = map[string]bool{"": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
+
+func validModel(model, effort string) error {
+	if !modelRe.MatchString(strings.TrimSpace(model)) {
+		return badRequest("invalid model name")
+	}
+	if !efforts[effort] {
+		return badRequest("effort must be one of low, medium, high, xhigh, max")
+	}
+	return nil
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

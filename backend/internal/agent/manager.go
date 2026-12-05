@@ -542,6 +542,11 @@ func (m *Manager) SetTelegramThread(sessionID, threadID int64) {
 	m.update(sessionID, map[string]any{"tg_thread_id": threadID})
 }
 
+// SetModel changes the model/effort override of a session (next turn).
+func (m *Manager) SetModel(sessionID int64, model, effort string) {
+	m.update(sessionID, map[string]any{"model": model, "effort": effort})
+}
+
 // ClearQueue drops queued prompts of a session.
 func (m *Manager) ClearQueue(sessionID int64) (int64, error) {
 	n, err := m.store.ClearQueue(sessionID)
@@ -693,19 +698,11 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 
 	for attempt := 0; attempt < 2; attempt++ {
 		claudeID := s.ClaudeSessionID
-		args := []string{"-p", "--output-format", "stream-json", "--verbose",
-			"--dangerously-skip-permissions",
-			"--append-system-prompt-file", contextFile,
-			"--mcp-config", mcpFile, "--strict-mcp-config"}
-		if env.Model != "" {
-			args = append(args, "--model", env.Model)
-		}
-		if claudeID != "" {
-			args = append(args, "--resume", claudeID)
-		} else {
+		resume := claudeID != ""
+		if !resume {
 			claudeID = newUUID()
-			args = append(args, "--session-id", claudeID)
 		}
+		args := claudeArgs(env, claudeID, resume)
 		cmd := append([]string{"bash", "-c", `echo $$ > ` + pidFile + `; exec claude "$@"`, "claude"}, args...)
 		proc, err := m.rt.Exec(ctx, s.ContainerID, docker.ExecOpts{
 			Cmd: cmd, Env: env.execEnv(), WorkDir: docker.Workspace, Stdin: strings.NewReader(p.Text),
@@ -799,6 +796,24 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 		return res, fmt.Errorf("claude exited with code %d: %s", code, strings.TrimSpace(errText))
 	}
 	return res, errors.New("claude failed")
+}
+
+// claudeArgs builds the CLI arguments for one headless turn.
+func claudeArgs(env *sessionEnv, claudeID string, resume bool) []string {
+	args := []string{"-p", "--output-format", "stream-json", "--verbose",
+		"--dangerously-skip-permissions",
+		"--append-system-prompt-file", contextFile,
+		"--mcp-config", mcpFile, "--strict-mcp-config"}
+	if env.Model != "" {
+		args = append(args, "--model", env.Model)
+	}
+	if env.Effort != "" {
+		args = append(args, "--effort", env.Effort)
+	}
+	if resume {
+		return append(args, "--resume", claudeID)
+	}
+	return append(args, "--session-id", claudeID)
 }
 
 func (m *Manager) isCancelled(sid int64) bool {

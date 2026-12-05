@@ -5,7 +5,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { MCPServer, Project, RepoInfo, Server } from "@/lib/types";
+import type { MCPServer, Project, RepoInfo, Server, Settings } from "@/lib/types";
+import { ModelPicker } from "./ModelPicker";
 import { Alert, Badge, Button, Checkbox, Field, Input, Modal, Spinner, Textarea, Toggle } from "./ui";
 
 const empty: Omit<Project, "id" | "created_at" | "updated_at"> = {
@@ -16,6 +17,8 @@ const empty: Omit<Project, "id" | "created_at" | "updated_at"> = {
   setup_script: "",
   instructions: "",
   docker_enabled: true,
+  model: "",
+  effort: "",
   server_ids: [],
   mcp_ids: [],
 };
@@ -28,10 +31,14 @@ export function ProjectForm({ project, onSaved, onCancel, compact }: { project?:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [picker, setPicker] = useState(false);
+  const [globalModel, setGlobalModel] = useState({ model: "", effort: "" });
 
   useEffect(() => {
     api<Server[]>("/api/servers").then(setServers).catch(() => {});
     api<MCPServer[]>("/api/mcp").then(setMcp).catch(() => {});
+    api<Settings>("/api/settings")
+      .then((s) => setGlobalModel({ model: s.default_model, effort: s.default_effort }))
+      .catch(() => {});
   }, []);
 
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
@@ -89,6 +96,18 @@ export function ProjectForm({ project, onSaved, onCancel, compact }: { project?:
             />
           </Field>
         </>
+      )}
+      {!compact && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-medium">{t("model.title")}</h3>
+          <ModelPicker
+            model={form.model}
+            effort={form.effort}
+            inherited={globalModel}
+            onChange={(v) => setForm((f) => ({ ...f, model: v.model, effort: v.effort }))}
+            hint={t("model.hintProject")}
+          />
+        </div>
       )}
       <Toggle checked={form.docker_enabled} onChange={(v) => set("docker_enabled", v)} label={t("projects.docker")} hint={t("projects.dockerHint")} />
 

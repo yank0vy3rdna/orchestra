@@ -101,3 +101,7 @@ export function formatDuration(ms: number): string {
   if (m < 60) return `${m}m ${s % 60}s`;
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
+
+export function firstNonEmpty(...v: (string | undefined | null)[]): string {
+  return v.find((x) => !!x) ?? "";
+}

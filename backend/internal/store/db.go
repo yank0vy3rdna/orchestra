@@ -140,6 +140,11 @@ var migrations = []string{
 		SELECT name || ' key', private_key_enc, created_at, updated_at FROM servers WHERE private_key_enc != '';
 	UPDATE servers SET key_id = (SELECT k.id FROM ssh_keys k WHERE k.name = servers.name || ' key'), private_key_enc = ''
 		WHERE private_key_enc != '';`,
+	// 3: model / effort overrides per project and per session
+	`ALTER TABLE projects ADD COLUMN model TEXT NOT NULL DEFAULT '';
+	ALTER TABLE projects ADD COLUMN effort TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT '';`,
 }
 
 func (s *Store) migrate() error {

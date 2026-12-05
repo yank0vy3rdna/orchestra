@@ -14,18 +14,20 @@ type Project struct {
 	SetupScript   string  `json:"setup_script"`
 	Instructions  string  `json:"instructions"`
 	DockerEnabled bool    `json:"docker_enabled"`
+	Model         string  `json:"model"`
+	Effort        string  `json:"effort"`
 	ServerIDs     []int64 `json:"server_ids"`
 	MCPIDs        []int64 `json:"mcp_ids"`
 	CreatedAt     int64   `json:"created_at"`
 	UpdatedAt     int64   `json:"updated_at"`
 }
 
-const projectCols = `id, name, description, repo_url, default_branch, setup_script, instructions, docker_enabled, created_at, updated_at`
+const projectCols = `id, name, description, repo_url, default_branch, setup_script, instructions, docker_enabled, model, effort, created_at, updated_at`
 
 func scanProject(r interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
 	var docker int
-	err := r.Scan(&p.ID, &p.Name, &p.Description, &p.RepoURL, &p.DefaultBranch, &p.SetupScript, &p.Instructions, &docker, &p.CreatedAt, &p.UpdatedAt)
+	err := r.Scan(&p.ID, &p.Name, &p.Description, &p.RepoURL, &p.DefaultBranch, &p.SetupScript, &p.Instructions, &docker, &p.Model, &p.Effort, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -101,17 +103,17 @@ func (s *Store) SaveProject(p *Project) error {
 	defer tx.Rollback()
 	ts := now()
 	if p.ID == 0 {
-		res, err := tx.Exec(`INSERT INTO projects (name, description, repo_url, default_branch, setup_script, instructions, docker_enabled, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.Name, p.Description, p.RepoURL, p.DefaultBranch, p.SetupScript, p.Instructions, b2i(p.DockerEnabled), ts, ts)
+		res, err := tx.Exec(`INSERT INTO projects (name, description, repo_url, default_branch, setup_script, instructions, docker_enabled, model, effort, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.Name, p.Description, p.RepoURL, p.DefaultBranch, p.SetupScript, p.Instructions, b2i(p.DockerEnabled), p.Model, p.Effort, ts, ts)
 		if err != nil {
 			return err
 		}
 		p.ID, _ = res.LastInsertId()
 		p.CreatedAt = ts
 	} else {
-		res, err := tx.Exec(`UPDATE projects SET name=?, description=?, repo_url=?, default_branch=?, setup_script=?, instructions=?, docker_enabled=?, updated_at=? WHERE id=?`,
-			p.Name, p.Description, p.RepoURL, p.DefaultBranch, p.SetupScript, p.Instructions, b2i(p.DockerEnabled), ts, p.ID)
+		res, err := tx.Exec(`UPDATE projects SET name=?, description=?, repo_url=?, default_branch=?, setup_script=?, instructions=?, docker_enabled=?, model=?, effort=?, updated_at=? WHERE id=?`,
+			p.Name, p.Description, p.RepoURL, p.DefaultBranch, p.SetupScript, p.Instructions, b2i(p.DockerEnabled), p.Model, p.Effort, ts, p.ID)
 		if err != nil {
 			return err
 		}

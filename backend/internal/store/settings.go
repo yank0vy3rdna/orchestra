@@ -29,6 +29,7 @@ const (
 	KeyContainerMemMB  = "container_memory_mb"
 	KeyContainerCPUs   = "container_cpus"
 	KeyDefaultModel    = "default_model"
+	KeyDefaultEffort   = "default_effort"
 	KeyPublicURL       = "public_url"
 	secretSuffix       = ".secret"
 	DefaultMaxRunning  = 2

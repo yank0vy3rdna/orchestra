@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatItems } from "@/components/ChatView";
+import { SessionModel } from "@/components/SessionModel";
 import { SessionStatusBadge } from "@/components/SessionStatus";
 import { SessionTerminal } from "@/components/Terminal";
 import { Alert, Badge, Button, Input, Spinner, Textarea } from "@/components/ui";
@@ -328,6 +329,7 @@ function ChatPane({ id, session, events, working }: { id: number; session: Sessi
               )}
             </div>
           )}
+          <SessionModel session={session} />
           {err && <Alert className="mb-2">{err}</Alert>}
           <div className="flex items-end gap-2">
             <Textarea

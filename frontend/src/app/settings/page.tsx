@@ -2,6 +2,7 @@
 
 import clsx from "clsx";
 import { useEffect, useState } from "react";
+import { ModelPicker } from "@/components/ModelPicker";
 import { ClaudeSetup, GitHubSSHSetup, GitHubTokenSetup, TelegramSetup } from "@/components/integrations";
 import { Alert, Button, Card, CardHeader, Field, Input, PageHeader, Select, Spinner } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
@@ -87,6 +88,7 @@ function General({ settings, onSaved }: { settings: Settings; onSaved: () => voi
     git_author_name: settings.git_author_name,
     git_author_email: settings.git_author_email,
     default_model: settings.default_model,
+    default_effort: settings.default_effort ?? "",
     public_url: settings.public_url,
     limits: settings.limits,
   });
@@ -136,13 +138,21 @@ function General({ settings, onSaved }: { settings: Settings; onSaved: () => voi
             <Field label={`${t("settings.gitAuthor")} · ${t("settings.gitEmail")}`}>
               <Input value={f.git_author_email} onChange={(e) => setF({ ...f, git_author_email: e.target.value })} />
             </Field>
-            <Field label={t("settings.model")} hint={t("settings.modelHint")}>
-              <Input value={f.default_model} onChange={(e) => setF({ ...f, default_model: e.target.value })} className="font-mono" />
-            </Field>
             <Field label={t("settings.publicUrl")} hint={t("settings.publicUrlHint")}>
               <Input value={f.public_url} onChange={(e) => setF({ ...f, public_url: e.target.value })} placeholder="https://orchestra.example.com" />
             </Field>
           </div>
+        </div>
+      </Card>
+      <Card>
+        <CardHeader title={t("model.title")} />
+        <div className="p-5">
+          <ModelPicker
+            model={f.default_model}
+            effort={f.default_effort}
+            onChange={(v) => setF({ ...f, default_model: v.model, default_effort: v.effort })}
+            hint={t("model.hintGlobal")}
+          />
         </div>
       </Card>
       <Card>

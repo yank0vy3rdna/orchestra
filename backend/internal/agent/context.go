@@ -33,6 +33,7 @@ type sessionEnv struct {
 	Author  string
 	Email   string
 	Model   string
+	Effort  string
 }
 
 func (m *Manager) loadEnv(s *store.Session) (*sessionEnv, error) {
@@ -56,8 +57,10 @@ func (m *Manager) loadEnv(s *store.Session) (*sessionEnv, error) {
 		GHLogin: m.store.Get(store.KeyGitHubLogin),
 		Author:  m.store.Get(store.KeyGitAuthorName),
 		Email:   m.store.Get(store.KeyGitAuthorEmail),
-		Model:   m.store.Get(store.KeyDefaultModel),
 	}
+	// session overrides project, project overrides the global default
+	e.Model = firstNonEmpty(s.Model, p.Model, m.store.Get(store.KeyDefaultModel))
+	e.Effort = firstNonEmpty(s.Effort, p.Effort, m.store.Get(store.KeyDefaultEffort))
 	if p.RepoURL != "" {
 		if e.Repo, err = gh.ParseRepo(p.RepoURL); err != nil {
 			return nil, err
@@ -270,4 +273,13 @@ func (e *sessionEnv) contextPrompt() string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, x := range v {
+		if x != "" {
+			return x
+		}
+	}
+	return ""
 }

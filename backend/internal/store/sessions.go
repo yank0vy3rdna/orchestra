@@ -33,6 +33,8 @@ type Session struct {
 	ClaudeSessionID string  `json:"claude_session_id"`
 	TGThreadID      int64   `json:"tg_thread_id"`
 	PRURL           string  `json:"pr_url"`
+	Model           string  `json:"model"`
+	Effort          string  `json:"effort"`
 	TotalCostUSD    float64 `json:"total_cost_usd"`
 	QueuedPrompts   int     `json:"queued_prompts"`
 	CreatedAt       int64   `json:"created_at"`
@@ -41,14 +43,14 @@ type Session struct {
 }
 
 const sessionSelect = `SELECT s.id, s.project_id, p.name, s.title, s.status, s.error, s.container_id, s.container_state,
-	s.claude_session_id, s.tg_thread_id, s.pr_url, s.total_cost_usd, s.created_at, s.updated_at, s.last_activity_at,
+	s.claude_session_id, s.tg_thread_id, s.pr_url, s.model, s.effort, s.total_cost_usd, s.created_at, s.updated_at, s.last_activity_at,
 	(SELECT COUNT(*) FROM prompts q WHERE q.session_id = s.id AND q.status = 'queued')
 	FROM sessions s JOIN projects p ON p.id = s.project_id`
 
 func scanSession(r interface{ Scan(...any) error }) (*Session, error) {
 	var x Session
 	err := r.Scan(&x.ID, &x.ProjectID, &x.ProjectName, &x.Title, &x.Status, &x.Error, &x.ContainerID, &x.ContainerState,
-		&x.ClaudeSessionID, &x.TGThreadID, &x.PRURL, &x.TotalCostUSD, &x.CreatedAt, &x.UpdatedAt, &x.LastActivityAt, &x.QueuedPrompts)
+		&x.ClaudeSessionID, &x.TGThreadID, &x.PRURL, &x.Model, &x.Effort, &x.TotalCostUSD, &x.CreatedAt, &x.UpdatedAt, &x.LastActivityAt, &x.QueuedPrompts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -107,7 +109,7 @@ func (s *Store) CreateSession(x *Session) error {
 // UpdateSession sets arbitrary whitelisted columns.
 func (s *Store) UpdateSession(id int64, fields map[string]any) error {
 	allowed := map[string]bool{"title": true, "status": true, "error": true, "container_id": true, "container_state": true,
-		"claude_session_id": true, "tg_thread_id": true, "pr_url": true, "last_activity_at": true}
+		"claude_session_id": true, "tg_thread_id": true, "pr_url": true, "last_activity_at": true, "model": true, "effort": true}
 	q := "UPDATE sessions SET updated_at = ?"
 	args := []any{now()}
 	for k, v := range fields {

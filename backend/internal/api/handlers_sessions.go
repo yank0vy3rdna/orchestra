@@ -67,7 +67,9 @@ func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title string `json:"title"`
+		Title  string  `json:"title"`
+		Model  *string `json:"model"`
+		Effort *string `json:"effort"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		fail(w, err)
@@ -75,6 +77,20 @@ func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if t := strings.TrimSpace(req.Title); t != "" {
 		_ = s.store.UpdateSession(sess.ID, map[string]any{"title": t})
+	}
+	if req.Model != nil || req.Effort != nil {
+		model, effort := sess.Model, sess.Effort
+		if req.Model != nil {
+			model = strings.TrimSpace(*req.Model)
+		}
+		if req.Effort != nil {
+			effort = *req.Effort
+		}
+		if err := validModel(model, effort); err != nil {
+			fail(w, err)
+			return
+		}
+		s.mgr.SetModel(sess.ID, model, effort)
 	}
 	sess, _ = s.store.GetSession(sess.ID)
 	s.mgr.Hub().PublishSession(sess)
