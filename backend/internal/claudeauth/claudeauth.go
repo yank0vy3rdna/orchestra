@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,11 +47,25 @@ func New(rt *docker.Runtime, image string) *Flow {
 	return &Flow{rt: rt, image: image, state: State{Phase: "idle"}}
 }
 
+// cursorFwd is how Ink renders runs of spaces ("\x1b[3C" = 3 spaces).
+var cursorFwd = regexp.MustCompile(`\x1b\[(\d*)C`)
+
+func cleanOutput(raw string) string {
+	raw = cursorFwd.ReplaceAllStringFunc(raw, func(m string) string {
+		n, _ := strconv.Atoi(cursorFwd.FindStringSubmatch(m)[1])
+		if n < 1 {
+			n = 1
+		}
+		return strings.Repeat(" ", min(n, 200))
+	})
+	return ansiRe.ReplaceAllString(raw, "")
+}
+
 func (f *Flow) State() State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.state
-	out := ansiRe.ReplaceAllString(f.out.String(), "")
+	out := cleanOutput(f.out.String())
 	if len(out) > 2000 {
 		out = out[len(out)-2000:]
 	}
@@ -116,7 +131,7 @@ func (f *Flow) Start(ctx context.Context) (State, error) {
 			if n > 0 {
 				f.mu.Lock()
 				f.out.Write(buf[:n])
-				clean := ansiRe.ReplaceAllString(f.out.String(), "")
+				clean := cleanOutput(f.out.String())
 				if f.state.URL == "" {
 					if u := urlRe.FindString(clean); u != "" {
 						f.state.URL = u

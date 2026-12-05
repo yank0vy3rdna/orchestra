@@ -36,6 +36,13 @@ export function SessionTerminal({ sessionId }: { sessionId: number }) {
       ws.onmessage = (m) => term.write(typeof m.data === "string" ? m.data : new Uint8Array(m.data));
       ws.onclose = () => !disposed && setClosed(true);
       const send = (o: object) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(o));
+      ws.onopen = () => {
+        // fonts may load after the first fit; sync the real size once connected
+        try {
+          fit.fit();
+        } catch {}
+        send({ type: "resize", rows: term.rows, cols: term.cols });
+      };
       const dataSub = term.onData((d) => send({ type: "input", data: d }));
       const resizeSub = term.onResize(({ rows, cols }) => send({ type: "resize", rows, cols }));
       const ro = new ResizeObserver(() => {
