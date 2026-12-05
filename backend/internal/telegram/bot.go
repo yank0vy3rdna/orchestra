@@ -28,6 +28,7 @@ type Bot struct {
 	me      *User
 	cancel  context.CancelFunc
 	pending map[string]string // key -> prompt text awaiting project choice
+	later   []func()          // run after the current batch of updates (album captions)
 	lastErr string
 }
 
@@ -154,6 +155,13 @@ func (b *Bot) loop(ctx context.Context, c *Client) {
 				}
 			}()
 		}
+		// album: files arrive as separate messages in one batch; prompts from
+		// captions run after all files are stored
+		later := b.later
+		b.later = nil
+		for _, fn := range later {
+			fn()
+		}
 	}
 }
 
@@ -207,7 +215,8 @@ func (b *Bot) onMessage(ctx context.Context, c *Client, m *Message) {
 	if text == "" {
 		text = m.Caption
 	}
-	if text == "" || m.From == nil || m.From.IsBot {
+	att, attName := m.Attachment()
+	if (text == "" && att == nil) || m.From == nil || m.From.IsBot {
 		return
 	}
 	b.mu.Lock()
@@ -240,6 +249,43 @@ func (b *Bot) onMessage(ctx context.Context, c *Client, m *Message) {
 		if s, err := b.store.SessionByThread(thread); err == nil {
 			sess = s
 		}
+	}
+
+	if att != nil {
+		if sess == nil {
+			reply(t.filesInTopic)
+			return
+		}
+		if att.FileSize > MaxDownload {
+			reply(fmt.Sprintf(t.fileTooLarge, html.EscapeString(attName)))
+			return
+		}
+		body, err := c.Download(ctx, att.FileID)
+		if err != nil {
+			reply("❌ " + html.EscapeString(err.Error()))
+			return
+		}
+		u, err := b.mgr.AddUpload(sess.ID, attName, "telegram", body, MaxDownload)
+		body.Close()
+		if err != nil {
+			reply("❌ " + html.EscapeString(err.Error()))
+			return
+		}
+		if strings.TrimSpace(text) == "" {
+			if m.MediaGroupID == "" {
+				reply(fmt.Sprintf(t.fileSaved, html.EscapeString(agent.UploadsDir+"/"+u.Name)))
+			} else {
+				_ = c.React(ctx, m.Chat.ID, m.MessageID, "👌")
+			}
+			return
+		}
+		if m.MediaGroupID != "" {
+			msg, caption, sid := *m, text, sess.ID
+			b.later = append(b.later, func() { b.enqueueFromTelegram(ctx, c, &msg, sid, caption, reply) })
+			return
+		}
+		b.enqueueFromTelegram(ctx, c, m, sess.ID, text, reply)
+		return
 	}
 
 	switch cmd {
@@ -277,18 +323,7 @@ func (b *Bot) onMessage(ctx context.Context, c *Client, m *Message) {
 			}
 			return
 		}
-		wasBusy := sess.Status != store.StatusReady || sess.QueuedPrompts > 0
-		p, err := b.mgr.Enqueue(sess.ID, args, "telegram")
-		if err != nil {
-			reply("❌ " + html.EscapeString(err.Error()))
-			return
-		}
-		_ = p
-		if wasBusy {
-			reply(fmt.Sprintf(t.queued, sess.QueuedPrompts+1))
-		} else {
-			_ = c.React(ctx, m.Chat.ID, m.MessageID, "👀")
-		}
+		b.enqueueFromTelegram(ctx, c, m, sess.ID, args, reply)
 	default:
 		reply(t.unknownCommand)
 	}
@@ -561,4 +596,22 @@ func (b *Bot) NewBindCode() string {
 // TestToken validates a bot token without saving it.
 func TestToken(ctx context.Context, token string) (*User, error) {
 	return NewClient(token).GetMe(ctx)
+}
+
+func (b *Bot) enqueueFromTelegram(ctx context.Context, c *Client, m *Message, sessionID int64, text string, reply func(string)) {
+	t := b.tr()
+	sess, err := b.store.GetSession(sessionID)
+	if err != nil {
+		return
+	}
+	wasBusy := sess.Status != store.StatusReady || sess.QueuedPrompts > 0
+	if _, err := b.mgr.Enqueue(sess.ID, text, "telegram"); err != nil {
+		reply("❌ " + html.EscapeString(err.Error()))
+		return
+	}
+	if wasBusy {
+		reply(fmt.Sprintf(t.queued, sess.QueuedPrompts+1))
+	} else {
+		_ = c.React(ctx, m.Chat.ID, m.MessageID, "👀")
+	}
 }

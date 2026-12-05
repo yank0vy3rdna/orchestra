@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { ArrowUp, Check, GitPullRequest, Loader2, MessageSquare, Pencil, Play, Power, RotateCcw, Square, SquareTerminal, Trash2, WifiOff } from "lucide-react";
+import { ArrowUp, Check, GitPullRequest, Loader2, MessageSquare, Paperclip, Pencil, Play, Power, RotateCcw, Square, SquareTerminal, Trash2, WifiOff } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { SessionModel } from "@/components/SessionModel";
 import { SessionStatusBadge } from "@/components/SessionStatus";
 import { SessionTerminal } from "@/components/Terminal";
 import { Alert, Badge, Button, Input, Spinner, Textarea } from "@/components/ui";
-import { api, errorMessage, wsURL } from "@/lib/api";
+import { api, errorMessage, uploadFiles, wsURL } from "@/lib/api";
 import { useQueryParam } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import type { Session, SessionEvent } from "@/lib/types";
@@ -253,6 +253,27 @@ function ChatPane({ id, session, events, working }: { id: number; session: Sessi
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState("");
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [upload, setUpload] = useState<{ n: number; pct: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const doUpload = useCallback(
+    async (files: File[]) => {
+      if (!files.length) return;
+      if (files.some((f) => f.size > 100 * 1024 * 1024)) return setErr(t("files.tooLarge"));
+      setErr("");
+      setUpload({ n: files.length, pct: 0 });
+      try {
+        await uploadFiles(id, files, (pct) => setUpload({ n: files.length, pct }));
+        stick.current = true;
+      } catch (e) {
+        setErr(errorMessage(e) === "file_too_large" ? t("files.tooLarge") : errorMessage(e));
+      } finally {
+        setUpload(null);
+      }
+    },
+    [id, t],
+  );
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -289,7 +310,30 @@ function ChatPane({ id, session, events, working }: { id: number; session: Sessi
 
   return (
     <>
-      <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={scroller}
+        onScroll={onScroll}
+        className="relative min-h-0 flex-1 overflow-y-auto"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          doUpload(Array.from(e.dataTransfer.files));
+        }}
+      >
+        {dragging && (
+          <div className="pointer-events-none sticky top-0 z-10 flex h-full min-h-40 items-center justify-center border-2 border-dashed border-accent/60 bg-bg/80 text-sm text-accent-2">
+            <Paperclip className="mr-2 size-4" /> {t("files.drop")}
+          </div>
+        )}
         <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6">
           {events.length === 0 ? (
             <p className="py-10 text-center text-sm text-muted">{t("session.empty")}</p>
@@ -330,9 +374,40 @@ function ChatPane({ id, session, events, working }: { id: number; session: Sessi
             </div>
           )}
           <SessionModel session={session} />
+          {upload && (
+            <div className="mb-2 flex items-center gap-2 text-xs text-muted">
+              <Loader2 className="size-3.5 animate-spin" /> {t("files.uploading", { n: upload.n, pct: upload.pct })}
+            </div>
+          )}
           {err && <Alert className="mb-2">{err}</Alert>}
           <div className="flex items-end gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                doUpload(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+            <Button
+              variant="ghost"
+              className="h-11 w-11 shrink-0 p-0"
+              title={`${t("files.attach")} — ${t("files.hint")}`}
+              onClick={() => fileRef.current?.click()}
+              disabled={!!upload}
+            >
+              <Paperclip className="size-5" />
+            </Button>
             <Textarea
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files);
+                if (files.length) {
+                  e.preventDefault();
+                  doUpload(files);
+                }
+              }}
               ref={taRef}
               value={text}
               onChange={(e) => setText(e.target.value)}

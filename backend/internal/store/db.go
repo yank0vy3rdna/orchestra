@@ -145,6 +145,18 @@ var migrations = []string{
 	ALTER TABLE projects ADD COLUMN effort TEXT NOT NULL DEFAULT '';
 	ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT '';
 	ALTER TABLE sessions ADD COLUMN effort TEXT NOT NULL DEFAULT '';`,
+	// 4: files uploaded into sessions
+	`CREATE TABLE uploads (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id   INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		name         TEXT NOT NULL,
+		size         INTEGER NOT NULL,
+		source       TEXT NOT NULL,
+		delivered    INTEGER NOT NULL DEFAULT 0,
+		announced    INTEGER NOT NULL DEFAULT 0,
+		created_at   INTEGER NOT NULL
+	);
+	CREATE INDEX uploads_session ON uploads(session_id, id);`,
 }
 
 func (s *Store) migrate() error {

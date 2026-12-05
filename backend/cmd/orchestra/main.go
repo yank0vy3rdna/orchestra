@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -51,7 +52,7 @@ func run(log *slog.Logger) error {
 	defer stop()
 
 	hub := agent.NewHub()
-	mgr := agent.NewManager(st, rt, hub, cfg.AgentImage, log)
+	mgr := agent.NewManager(st, rt, hub, cfg.AgentImage, filepath.Join(cfg.DataDir, "uploads"), log)
 	bot := telegram.NewBot(st, mgr, log)
 	mgr.SetNotifier(bot)
 	bot.Reload()

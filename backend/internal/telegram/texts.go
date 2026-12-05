@@ -10,6 +10,7 @@ type texts struct {
 	sessionCreated, topicIntro, openWeb, openPR, fromWeb                         string
 	done, cancelled, failed, steps                                               string
 	statusNames                                                                  map[string]string
+	filesInTopic, fileTooLarge, fileSaved                                        string
 }
 
 var en = texts{
@@ -40,6 +41,9 @@ var en = texts{
 	openPR:            "🔀 Pull request",
 	fromWeb:           "👤 <i>Prompt from web:</i>",
 	done:              "Done", cancelled: "Interrupted", failed: "Error", steps: "%d steps",
+	filesInTopic: "Send files inside a session topic — they will be placed into that session's container.",
+	fileTooLarge: "❌ %s is larger than 20 MB (Telegram bot limit). Upload it via the web UI instead.",
+	fileSaved:    "📎 Saved: <code>%s</code>\nThe agent will see it with your next message.",
 	statusNames: map[string]string{"provisioning": "🛠 preparing environment", "ready": "🟢 waiting for a prompt",
 		"working": "⏳ agent is working", "failed": "❌ provisioning failed"},
 }
@@ -72,6 +76,9 @@ var ru = texts{
 	openPR:            "🔀 Pull request",
 	fromWeb:           "👤 <i>Промпт из веба:</i>",
 	done:              "Готово", cancelled: "Прервано", failed: "Ошибка", steps: "шагов: %d",
+	filesInTopic: "Отправляйте файлы в топик сессии — они попадут в контейнер этой сессии.",
+	fileTooLarge: "❌ %s больше 20 МБ (ограничение ботов Telegram). Загрузите его через веб-интерфейс.",
+	fileSaved:    "📎 Сохранено: <code>%s</code>\nАгент увидит файл вместе со следующим сообщением.",
 	statusNames: map[string]string{"provisioning": "🛠 готовлю окружение", "ready": "🟢 жду промпт",
 		"working": "⏳ агент работает", "failed": "❌ ошибка подготовки"},
 }

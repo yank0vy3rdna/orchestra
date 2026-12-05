@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/yank0vy3rdna/orchestra/internal/agent"
 	"github.com/yank0vy3rdna/orchestra/internal/store"
 )
 
@@ -411,5 +413,59 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				_ = tty.Resize(ctx, msg.Rows, msg.Cols)
 			}
 		}
+	}
+}
+
+const maxUploadBytes = 100 << 20
+
+// handleUpload accepts multipart files (field "file", repeatable), streaming
+// each one to disk.
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	sess, okk := s.sessionFromPath(w, r)
+	if !okk {
+		return
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		fail(w, badRequest("expected multipart/form-data"))
+		return
+	}
+	out := []*store.Upload{}
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			fail(w, badRequest("read upload: %v", err))
+			return
+		}
+		if part.FormName() != "file" || part.FileName() == "" {
+			part.Close()
+			continue
+		}
+		u, err := s.mgr.AddUpload(sess.ID, part.FileName(), "web", part, maxUploadBytes)
+		part.Close()
+		if errors.Is(err, agent.ErrTooLarge) {
+			errJSON(w, 413, "file_too_large")
+			return
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		out = append(out, u)
+	}
+	ok(w, out)
+}
+
+func (s *Server) handleListUploads(w http.ResponseWriter, r *http.Request) {
+	if sess, okk := s.sessionFromPath(w, r); okk {
+		list, err := s.store.ListUploads(sess.ID, "")
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		ok(w, list)
 	}
 }

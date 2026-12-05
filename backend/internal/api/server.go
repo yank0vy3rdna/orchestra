@@ -127,6 +127,8 @@ func (s *Server) Handler() http.Handler {
 	a("POST /api/sessions/{id}/container/start", s.handleContainerStart)
 	a("POST /api/sessions/{id}/container/stop", s.handleContainerStop)
 	a("POST /api/sessions/{id}/retry", s.handleRetry)
+	a("POST /api/sessions/{id}/files", s.handleUpload)
+	a("GET /api/sessions/{id}/files", s.handleListUploads)
 	a("GET /api/sessions/{id}/ws", s.handleSessionWS)
 	a("GET /api/sessions/{id}/terminal", s.handleTerminalWS)
 	a("GET /api/ws", s.handleGlobalWS)

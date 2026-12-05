@@ -144,3 +144,33 @@ func TestMigrateServerKeys(t *testing.T) {
 		t.Fatalf("keys: %+v", keys[0])
 	}
 }
+
+func TestUploadNames(t *testing.T) {
+	for in, want := range map[string]string{
+		"../../etc/passwd": "passwd", "C:\\Users\\me\\report.pdf": "report.pdf", ".bashrc": "bashrc", "": "file", "a\x00b.txt": "ab.txt",
+	} {
+		if got := SanitizeFileName(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+	s := newStore(t)
+	p := &Project{Name: "p"}
+	_ = s.SaveProject(p)
+	sess := &Session{ProjectID: p.ID, Title: "t", Status: StatusReady}
+	_ = s.CreateSession(sess)
+	var names []string
+	for i := 0; i < 3; i++ {
+		u := &Upload{SessionID: sess.ID, Name: "shot.png", Size: 1, Source: "web"}
+		if err := s.CreateUpload(u); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, u.Name)
+	}
+	if names[0] != "shot.png" || names[1] != "shot-1.png" || names[2] != "shot-2.png" {
+		t.Fatalf("names: %v", names)
+	}
+	pending, _ := s.ListUploads(sess.ID, "announced = 0")
+	if len(pending) != 3 {
+		t.Fatal("expected 3 unannounced")
+	}
+}

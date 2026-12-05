@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 )
@@ -96,6 +97,51 @@ type Message struct {
 	Text            string   `json:"text"`
 	Caption         string   `json:"caption"`
 	ReplyToMessage  *Message `json:"reply_to_message"`
+	MediaGroupID    string   `json:"media_group_id"`
+	Document        *TGFile  `json:"document"`
+	Video           *TGFile  `json:"video"`
+	Audio           *TGFile  `json:"audio"`
+	Voice           *TGFile  `json:"voice"`
+	VideoNote       *TGFile  `json:"video_note"`
+	Photo           []TGFile `json:"photo"`
+}
+
+// TGFile covers Document, Video, Audio, Voice and PhotoSize.
+type TGFile struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileName     string `json:"file_name"`
+	FileSize     int64  `json:"file_size"`
+	MimeType     string `json:"mime_type"`
+}
+
+// Attachment returns the file attached to a message (largest photo size).
+func (m *Message) Attachment() (f *TGFile, name string) {
+	ts := time.Now().Format("20060102-150405")
+	switch {
+	case m.Document != nil:
+		return m.Document, m.Document.FileName
+	case len(m.Photo) > 0:
+		p := m.Photo[len(m.Photo)-1]
+		return &p, "photo-" + ts + "-" + p.FileUniqueID + ".jpg"
+	case m.Video != nil:
+		n := m.Video.FileName
+		if n == "" {
+			n = "video-" + ts + ".mp4"
+		}
+		return m.Video, n
+	case m.Audio != nil:
+		n := m.Audio.FileName
+		if n == "" {
+			n = "audio-" + ts + ".mp3"
+		}
+		return m.Audio, n
+	case m.Voice != nil:
+		return m.Voice, "voice-" + ts + ".ogg"
+	case m.VideoNote != nil:
+		return m.VideoNote, "video-note-" + ts + ".mp4"
+	}
+	return nil, ""
 }
 
 type CallbackQuery struct {
@@ -212,4 +258,30 @@ type BotCommand struct {
 
 func (c *Client) SetCommands(ctx context.Context, cmds []BotCommand) error {
 	return c.call(ctx, "setMyCommands", map[string]any{"commands": cmds}, nil)
+}
+
+// Bot API can download files up to 20 MB.
+const MaxDownload = 20 << 20
+
+// Download fetches a file by id.
+func (c *Client) Download(ctx context.Context, fileID string) (io.ReadCloser, error) {
+	var f struct {
+		FilePath string `json:"file_path"`
+	}
+	if err := c.call(ctx, "getFile", map[string]any{"file_id": fileID}, &f); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.telegram.org/file/bot"+c.token+"/"+f.FilePath, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("telegram file download: %s", resp.Status)
+	}
+	return resp.Body, nil
 }

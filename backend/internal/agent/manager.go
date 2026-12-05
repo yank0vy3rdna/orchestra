@@ -27,6 +27,7 @@ const (
 	KindStatus = "status" // {"text"} orchestra progress message
 	KindError  = "error"  // {"text"}
 	KindTurn   = "turn"   // {"state":"started"|"finished", ...}
+	KindUpload = "upload" // {"id","name","size","path","source"}
 )
 
 // Notifier receives session lifecycle notifications (Telegram).
@@ -53,6 +54,9 @@ type Manager struct {
 	image string
 	log   *slog.Logger
 
+	uploadsDir string
+	uploadMu   sync.Mutex
+
 	mu        sync.Mutex
 	notifier  Notifier
 	running   map[int64]*turn // session id -> active turn
@@ -67,9 +71,9 @@ type turn struct {
 	cancelled bool
 }
 
-func NewManager(st *store.Store, rt *docker.Runtime, hub *Hub, image string, log *slog.Logger) *Manager {
+func NewManager(st *store.Store, rt *docker.Runtime, hub *Hub, image, uploadsDir string, log *slog.Logger) *Manager {
 	return &Manager{
-		store: st, rt: rt, hub: hub, image: image, log: log,
+		store: st, rt: rt, hub: hub, image: image, log: log, uploadsDir: uploadsDir,
 		running: map[int64]*turn{}, terminals: map[int64]int{}, sessLocks: map[int64]*sync.Mutex{}, waiting: map[int64]bool{},
 		wake: make(chan struct{}, 1),
 	}
@@ -495,7 +499,10 @@ func (m *Manager) StartContainer(ctx context.Context, sessionID int64) error {
 		return err
 	}
 	_ = m.store.TouchSession(sessionID)
-	return m.syncFiles(ctx, s, env)
+	if err := m.syncFiles(ctx, s, env); err != nil {
+		return err
+	}
+	return m.deliverUploads(ctx, s)
 }
 
 func (m *Manager) StopContainer(ctx context.Context, sessionID int64) error {
@@ -534,6 +541,7 @@ func (m *Manager) DeleteSession(ctx context.Context, sessionID int64) error {
 	if err := m.rt.RemoveSession(ctx, s.ContainerID, s.ID); err != nil {
 		return err
 	}
+	m.removeUploads(sessionID)
 	return m.store.DeleteSession(sessionID)
 }
 
@@ -695,6 +703,18 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 	if err := m.syncFiles(ctx, s, env); err != nil {
 		return res, err
 	}
+	if err := m.deliverUploads(ctx, s); err != nil {
+		return res, fmt.Errorf("copy uploaded files: %w", err)
+	}
+	note, fresh := m.uploadsNote(sid)
+	promptText := p.Text + note
+	if len(fresh) > 0 {
+		ids := make([]int64, len(fresh))
+		for i, u := range fresh {
+			ids[i] = u.ID
+		}
+		_ = m.store.MarkUploads(ids, "announced")
+	}
 
 	for attempt := 0; attempt < 2; attempt++ {
 		claudeID := s.ClaudeSessionID
@@ -705,7 +725,7 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 		args := claudeArgs(env, claudeID, resume)
 		cmd := append([]string{"bash", "-c", `echo $$ > ` + pidFile + `; exec claude "$@"`, "claude"}, args...)
 		proc, err := m.rt.Exec(ctx, s.ContainerID, docker.ExecOpts{
-			Cmd: cmd, Env: env.execEnv(), WorkDir: docker.Workspace, Stdin: strings.NewReader(p.Text),
+			Cmd: cmd, Env: env.execEnv(), WorkDir: docker.Workspace, Stdin: strings.NewReader(promptText),
 		})
 		if err != nil {
 			return res, err

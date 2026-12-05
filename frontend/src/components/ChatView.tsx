@@ -14,6 +14,7 @@ import {
   Globe,
   GitPullRequest,
   ListTodo,
+  Paperclip,
   Plug,
   Search,
   Send,
@@ -26,6 +27,7 @@ import {
 import { memo, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { formatSize } from "@/lib/api";
 import { formatDuration } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import type { SessionEvent } from "@/lib/types";
@@ -38,6 +40,7 @@ type Item =
   | { kind: "status"; key: string; text: string }
   | { kind: "log"; key: string; lines: string[] }
   | { kind: "error"; key: string; text: string }
+  | { kind: "upload"; key: string; name: string; size: number; path: string; source: string }
   | { kind: "turn"; key: string; result: any }
   | { kind: "init"; key: string; model: string; mcp: { name: string; status: string }[] }
   | { kind: "text"; key: string; text: string }
@@ -74,6 +77,9 @@ export function buildItems(events: SessionEvent[]): Item[] {
       }
       case "error":
         items.push({ kind: "error", key, text: p.text });
+        break;
+      case "upload":
+        items.push({ kind: "upload", key, name: p.name, size: p.size, path: p.path, source: p.source });
         break;
       case "turn":
         if (p.state === "finished") items.push({ kind: "turn", key, result: p.result });
@@ -298,6 +304,18 @@ export function ChatItems({ events }: { events: SessionEvent[] }) {
             );
           case "log":
             return <LogBlock key={it.key} lines={it.lines} />;
+          case "upload":
+            return (
+              <div key={it.key} className="flex justify-end">
+                <div className="flex max-w-[85%] items-center gap-2 rounded-lg border border-line bg-panel px-3 py-1.5 text-sm">
+                  <Paperclip className="size-3.5 shrink-0 text-accent-2" />
+                  <span className="truncate font-medium">{it.name}</span>
+                  <span className="shrink-0 text-xs text-muted">{formatSize(it.size)}</span>
+                  <span className="hidden truncate font-mono text-xs text-muted sm:inline">→ {it.path.replace("/home/agent", "~")}</span>
+                  {it.source === "telegram" && <Send className="size-3 shrink-0 text-muted" />}
+                </div>
+              </div>
+            );
           case "error":
             return (
               <div key={it.key} className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">

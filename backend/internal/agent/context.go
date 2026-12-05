@@ -265,7 +265,8 @@ func (e *sessionEnv) contextPrompt() string {
 	if p.DockerEnabled {
 		b.WriteString("- A private Docker daemon is available inside the container (docker, docker compose).\n")
 	}
-	b.WriteString("- The container has limited RAM; avoid running many heavy processes in parallel.\n\n")
+	b.WriteString("- The container has limited RAM; avoid running many heavy processes in parallel.\n")
+	b.WriteString("- Files the user uploads (web UI or Telegram) are placed in ~/uploads, outside the repository. Read them from there; copy into the repo only if the task needs it.\n\n")
 
 	if strings.TrimSpace(p.Instructions) != "" {
 		b.WriteString("## Project-specific instructions from the user\n")

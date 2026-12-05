@@ -112,7 +112,7 @@ export type Session = {
 export type SessionEvent = {
   id: number;
   session_id: number;
-  kind: "prompt" | "claude" | "status" | "error" | "turn";
+  kind: "prompt" | "claude" | "status" | "error" | "turn" | "upload";
   payload: any; // eslint-disable-line @typescript-eslint/no-explicit-any
   created_at: number;
 };
