@@ -271,6 +271,5 @@ func (s *Store) RecoverAfterRestart() error {
 	if _, err := s.db.Exec(`UPDATE sessions SET status = 'ready' WHERE status = 'working'`); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE sessions SET status = 'failed', error = 'interrupted by orchestra restart' WHERE status = 'provisioning'`)
-	return err
+	return nil
 }

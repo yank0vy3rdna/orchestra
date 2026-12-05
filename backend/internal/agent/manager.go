@@ -115,6 +115,15 @@ func (m *Manager) Run(ctx context.Context) {
 		m.log.Error("recover after restart", "err", err)
 	}
 	m.reconcile(ctx)
+	// provisioning is idempotent: resume whatever a restart interrupted
+	if sessions, err := m.store.ListSessions(0); err == nil {
+		for _, s := range sessions {
+			if s.Status == store.StatusProvisioning {
+				m.status(s.ID, "Orchestra restarted, resuming environment setup…")
+				go m.provision(s.ID)
+			}
+		}
+	}
 	tick := time.NewTicker(3 * time.Second)
 	reap := time.NewTicker(time.Minute)
 	defer tick.Stop()
@@ -290,7 +299,8 @@ git clone %[2]s %[1]s 2>&1
 // runScript runs a bash script as the agent user, streaming output as status events.
 func (m *Manager) runScript(ctx context.Context, s *store.Session, env *sessionEnv, script, dir string) error {
 	p, err := m.rt.Exec(ctx, s.ContainerID, docker.ExecOpts{
-		Cmd: []string{"bash", "-lc", script}, Env: env.execEnv(), WorkDir: dir,
+		// not a login shell: Ubuntu's ~/.bash_logout would turn `exit 0` into exit 1
+		Cmd: []string{"bash", "-c", script}, Env: env.execEnv(), WorkDir: dir,
 	})
 	if err != nil {
 		return err
