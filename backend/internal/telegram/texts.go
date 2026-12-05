@@ -11,6 +11,7 @@ type texts struct {
 	done, cancelled, failed, steps                                               string
 	statusNames                                                                  map[string]string
 	filesInTopic, fileTooLarge, fileSaved                                        string
+	resumed, resumedLimit, pausedLimit, pausedRetry, interrupted2, waitHM, waitM string
 }
 
 var en = texts{
@@ -44,6 +45,13 @@ var en = texts{
 	filesInTopic: "Send files inside a session topic — they will be placed into that session's container.",
 	fileTooLarge: "❌ %s is larger than 20 MB (Telegram bot limit). Upload it via the web UI instead.",
 	fileSaved:    "📎 Saved: <code>%s</code>\nThe agent will see it with your next message.",
+	resumed:      "▶️ Continuing the interrupted work…",
+	resumedLimit: "▶️ Usage limit has reset — continuing the work.",
+	pausedLimit:  "⏸ <b>Claude subscription limit reached.</b>\nI'll continue automatically at %s UTC (in %s). Nothing to do on your side.\n<i>%s</i>",
+	pausedRetry:  "🔁 Temporary error — retrying in %s (attempt %d/%d).\n<i>%s</i>",
+	interrupted2: "♻️ Orchestra restarted while the agent was working — continuing automatically.",
+	waitHM:       "%dh %02dm",
+	waitM:        "%d min",
 	statusNames: map[string]string{"provisioning": "🛠 preparing environment", "ready": "🟢 waiting for a prompt",
 		"working": "⏳ agent is working", "failed": "❌ provisioning failed"},
 }
@@ -79,6 +87,13 @@ var ru = texts{
 	filesInTopic: "Отправляйте файлы в топик сессии — они попадут в контейнер этой сессии.",
 	fileTooLarge: "❌ %s больше 20 МБ (ограничение ботов Telegram). Загрузите его через веб-интерфейс.",
 	fileSaved:    "📎 Сохранено: <code>%s</code>\nАгент увидит файл вместе со следующим сообщением.",
+	resumed:      "▶️ Продолжаю прерванную работу…",
+	resumedLimit: "▶️ Лимит сброшен — продолжаю работу.",
+	pausedLimit:  "⏸ <b>Лимит подписки Claude исчерпан.</b>\nПродолжу автоматически в %s UTC (через %s), ничего делать не нужно.\n<i>%s</i>",
+	pausedRetry:  "🔁 Временная ошибка — повторю через %s (попытка %d/%d).\n<i>%s</i>",
+	interrupted2: "♻️ Orchestra перезапустилась, пока агент работал, — продолжаю автоматически.",
+	waitHM:       "%d ч %02d мин",
+	waitM:        "%d мин",
 	statusNames: map[string]string{"provisioning": "🛠 готовлю окружение", "ready": "🟢 жду промпт",
 		"working": "⏳ агент работает", "failed": "❌ ошибка подготовки"},
 }

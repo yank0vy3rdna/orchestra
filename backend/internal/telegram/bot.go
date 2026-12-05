@@ -499,14 +499,21 @@ func (b *Bot) SessionCreated(s *store.Session) {
 	_, _ = c.Send(ctx, chatID, text, SendOpts{ThreadID: thread, HTML: true, Keyboard: kb})
 }
 
-func (b *Bot) TurnStarted(s *store.Session, p *store.Prompt) {
-	c, chatID := b.active()
+func (b *Bot) TurnStarted(s *store.Session, p *store.Prompt, resumedAfter string) {
+	c, chatID := b.activeWait(time.Minute)
 	if c == nil || chatID == 0 || s.TGThreadID == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if p.Source != "telegram" {
+	if p.Resume {
+		t := b.tr()
+		msg := t.resumed
+		if resumedAfter == "limit" {
+			msg = t.resumedLimit
+		}
+		_, _ = c.Send(ctx, chatID, msg, SendOpts{ThreadID: s.TGThreadID, HTML: true})
+	} else if p.Source != "telegram" {
 		// mirror prompts sent from the web so the topic has the full history
 		t := b.tr()
 		text := p.Text
@@ -614,4 +621,56 @@ func (b *Bot) enqueueFromTelegram(ctx context.Context, c *Client, m *Message, se
 	} else {
 		_ = c.React(ctx, m.Chat.ID, m.MessageID, "👀")
 	}
+}
+
+// activeWait waits for the bot to finish starting (used right after an
+// Orchestra restart, when notifications fire before getMe completed).
+func (b *Bot) activeWait(timeout time.Duration) (*Client, int64) {
+	deadline := time.Now().Add(timeout)
+	for {
+		c, chat := b.active()
+		if c != nil || time.Now().After(deadline) || !b.store.Has(store.KeyTGBotToken) {
+			return c, chat
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func (b *Bot) TurnPaused(s *store.Session, reason string, until time.Time, attempt int, detail string) {
+	c, chatID := b.activeWait(time.Minute)
+	if c == nil || chatID == 0 || s.TGThreadID == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	t := b.tr()
+	wait := time.Until(until).Round(time.Minute)
+	var text string
+	if reason == "limit" {
+		text = fmt.Sprintf(t.pausedLimit, until.UTC().Format("15:04"), fmtWait(wait, t), html.EscapeString(detail))
+	} else {
+		text = fmt.Sprintf(t.pausedRetry, fmtWait(wait, t), attempt, agent.MaxAttempts-1, html.EscapeString(detail))
+	}
+	_, _ = c.Send(ctx, chatID, text, SendOpts{ThreadID: s.TGThreadID, HTML: true})
+}
+
+func (b *Bot) TurnInterrupted(s *store.Session) {
+	c, chatID := b.activeWait(time.Minute)
+	if c == nil || chatID == 0 || s.TGThreadID == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _ = c.Send(ctx, chatID, b.tr().interrupted2, SendOpts{ThreadID: s.TGThreadID, HTML: true})
+}
+
+func fmtWait(d time.Duration, t texts) string {
+	if d < time.Minute {
+		d = time.Minute
+	}
+	h, m := int(d.Hours()), int(d.Minutes())%60
+	if h > 0 {
+		return fmt.Sprintf(t.waitHM, h, m)
+	}
+	return fmt.Sprintf(t.waitM, m)
 }

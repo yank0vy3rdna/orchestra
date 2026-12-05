@@ -33,9 +33,17 @@ const (
 // Notifier receives session lifecycle notifications (Telegram).
 type Notifier interface {
 	SessionCreated(s *store.Session)
-	TurnStarted(s *store.Session, p *store.Prompt)
+	// TurnStarted: resumedAfter is "", "restart", "retry" or "limit".
+	TurnStarted(s *store.Session, p *store.Prompt, resumedAfter string)
 	TurnFinished(s *store.Session, result TurnResult)
+	// TurnPaused: Orchestra will continue the turn by itself at `until`.
+	// reason is "limit" or "retry" (attempt = retry number).
+	TurnPaused(s *store.Session, reason string, until time.Time, attempt int, detail string)
+	// TurnInterrupted: Orchestra restarted while the agent was working.
+	TurnInterrupted(s *store.Session)
 }
+
+var ErrNoClaudeLogin = errors.New("Claude is not logged in (Settings → Claude)")
 
 type TurnResult struct {
 	Text      string  `json:"text"`
@@ -45,6 +53,7 @@ type TurnResult struct {
 	NumTurns  int     `json:"num_turns"`
 	PRURL     string  `json:"pr_url,omitempty"`
 	Cancelled bool    `json:"cancelled,omitempty"`
+	Started   bool    `json:"-"` // Claude accepted the prompt
 }
 
 type Manager struct {
@@ -115,10 +124,20 @@ func (m *Manager) kick() {
 
 // Run starts the background scheduler and reaper. Blocks until ctx is done.
 func (m *Manager) Run(ctx context.Context) {
-	if err := m.store.RecoverAfterRestart(); err != nil {
+	interrupted, err := m.store.RecoverAfterRestart()
+	if err != nil {
 		m.log.Error("recover after restart", "err", err)
 	}
 	m.reconcile(ctx)
+	for _, it := range interrupted {
+		m.status(it.SessionID, "Orchestra restarted while the agent was working — continuing automatically")
+		_ = m.store.UpdateSession(it.SessionID, map[string]any{"wait_reason": "restart"})
+		if n := m.getNotifier(); n != nil {
+			if s, err := m.store.GetSession(it.SessionID); err == nil {
+				go n.TurnInterrupted(s)
+			}
+		}
+	}
 	// provisioning is idempotent: resume whatever a restart interrupted
 	if sessions, err := m.store.ListSessions(0); err == nil {
 		for _, s := range sessions {
@@ -558,7 +577,7 @@ func (m *Manager) SetModel(sessionID int64, model, effort string) {
 // ClearQueue drops queued prompts of a session.
 func (m *Manager) ClearQueue(sessionID int64) (int64, error) {
 	n, err := m.store.ClearQueue(sessionID)
-	m.publishSession(sessionID)
+	m.update(sessionID, map[string]any{"wait_until": 0, "wait_reason": ""}) // also cancels a pending retry / limit wait
 	return n, err
 }
 
@@ -587,6 +606,9 @@ func (m *Manager) IsWorking(sessionID int64) bool {
 }
 
 func (m *Manager) schedule(ctx context.Context) {
+	if until := m.store.GetInt64(store.KeyLimitedUntil); until > time.Now().UnixMilli() {
+		return // subscription limit: the whole account waits for the reset
+	}
 	prompts, err := m.store.NextQueuedPrompts()
 	if err != nil {
 		m.log.Error("queue", "err", err)
@@ -643,18 +665,40 @@ func (m *Manager) runTurn(ctx context.Context, t *turn, p *store.Prompt) {
 	m.mu.Lock()
 	delete(m.waiting, sid)
 	m.mu.Unlock()
+	prev, _ := m.store.GetSession(sid)
+	resumedAfter := ""
+	if p.Resume && prev != nil {
+		resumedAfter = prev.WaitReason
+		if resumedAfter == "" {
+			resumedAfter = "retry"
+		}
+	}
 	_ = m.store.SetPromptStatus(p.ID, store.PromptRunning)
-	m.update(sid, map[string]any{"status": store.StatusWorking, "last_activity_at": time.Now().UnixMilli()})
-	m.emit(sid, KindPrompt, map[string]any{"text": p.Text, "source": p.Source, "prompt_id": p.ID})
+	m.update(sid, map[string]any{"status": store.StatusWorking, "last_activity_at": time.Now().UnixMilli(), "wait_until": 0, "wait_reason": ""})
+	if p.Resume {
+		m.status(sid, "Continuing the interrupted turn…")
+	} else {
+		m.emit(sid, KindPrompt, map[string]any{"text": p.Text, "source": p.Source, "prompt_id": p.ID})
+	}
 	s, _ := m.store.GetSession(sid)
 	if n := m.getNotifier(); n != nil && s != nil {
-		go n.TurnStarted(s, p)
+		go n.TurnStarted(s, p, resumedAfter)
 	}
 
 	res, err := m.execTurn(ctx, sid, p)
 	m.mu.Lock()
 	res.Cancelled = t.cancelled
 	m.mu.Unlock()
+
+	switch outcome := classify(res, err); {
+	case outcome == OutcomeLimit:
+		m.pauseTurn(sid, p, res, err, "limit")
+		return
+	case outcome == OutcomeTransient && p.Attempts+1 < MaxAttempts:
+		m.pauseTurn(sid, p, res, err, "retry")
+		return
+	}
+
 	if err != nil {
 		res.IsError = true
 		if res.Text == "" {
@@ -683,6 +727,43 @@ func (m *Manager) runTurn(ctx context.Context, t *turn, p *store.Prompt) {
 	}
 }
 
+// pauseTurn requeues an interrupted turn to continue automatically later.
+func (m *Manager) pauseTurn(sid int64, p *store.Prompt, res TurnResult, err error, reason string) {
+	detail := strings.TrimSpace(res.Text)
+	if err != nil && detail == "" {
+		detail = err.Error()
+	}
+	if r := []rune(detail); len(r) > 300 {
+		detail = string(r[:300]) + "…"
+	}
+	now := time.Now()
+	var until time.Time
+	attempt := 0
+	if reason == "limit" {
+		until = limitWait(detail, now)
+		if cur := m.store.GetInt64(store.KeyLimitedUntil); cur < until.UnixMilli() {
+			_ = m.store.Set(store.KeyLimitedUntil, fmt.Sprint(until.UnixMilli()))
+		}
+	} else {
+		attempt = p.Attempts + 1
+		until = now.Add(backoff(attempt))
+	}
+	resume := res.Started || p.Resume
+	_ = m.store.RequeuePrompt(p.ID, until.UnixMilli(), resume, reason == "retry")
+	m.update(sid, map[string]any{"status": store.StatusReady, "wait_until": until.UnixMilli(), "wait_reason": reason,
+		"last_activity_at": now.UnixMilli()})
+	text := fmt.Sprintf("Claude subscription usage limit reached. Continuing automatically at %s UTC", until.UTC().Format("15:04 Jan 2"))
+	if reason == "retry" {
+		text = fmt.Sprintf("Temporary error, retrying in %s (attempt %d/%d): %s", backoff(attempt), attempt, MaxAttempts-1, detail)
+	}
+	m.emit(sid, KindStatus, map[string]any{"text": text, "wait_until": until.UnixMilli(), "reason": reason})
+	if n := m.getNotifier(); n != nil {
+		if s, err := m.store.GetSession(sid); err == nil {
+			go n.TurnPaused(s, reason, until, attempt, detail)
+		}
+	}
+}
+
 func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (TurnResult, error) {
 	var res TurnResult
 	s, err := m.store.GetSession(sid)
@@ -698,7 +779,7 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 		return res, err
 	}
 	if env.Claude == "" {
-		return res, errors.New("Claude is not logged in (Settings → Claude)")
+		return res, ErrNoClaudeLogin
 	}
 	if err := m.syncFiles(ctx, s, env); err != nil {
 		return res, err
@@ -708,6 +789,12 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 	}
 	note, fresh := m.uploadsNote(sid)
 	promptText := p.Text + note
+	if p.Resume {
+		promptText = continuationPrompt("a network problem, an Orchestra restart or a usage limit") + note
+	}
+	// a turn interrupted by an Orchestra restart may have left claude running
+	_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Cmd: []string{"bash", "-c",
+		killTreeSh + `p=$(cat ` + pidFile + ` 2>/dev/null) && kill -0 $p 2>/dev/null && { killtree $p TERM; sleep 2; killtree $p KILL; }; true`}})
 	if len(fresh) > 0 {
 		ids := make([]int64, len(fresh))
 		for i, u := range fresh {
@@ -770,6 +857,10 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 			}
 			switch head.Type {
 			case "system":
+				if head.Subtype == "init" && !res.Started {
+					res.Started = true
+					_ = m.store.MarkPromptStarted(p.ID)
+				}
 				if head.Subtype == "init" && head.SessionID != "" && head.SessionID != s.ClaudeSessionID {
 					s.ClaudeSessionID = head.SessionID
 					m.update(sid, map[string]any{"claude_session_id": head.SessionID})
@@ -805,6 +896,7 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 			m.status(sid, "Previous Claude conversation not found, starting a new one")
 			s.ClaudeSessionID = ""
 			m.update(sid, map[string]any{"claude_session_id": ""})
+			promptText = p.Text + note // a fresh conversation has nothing to "continue"
 			continue
 		}
 		if ctx.Err() != nil || m.isCancelled(sid) {
@@ -858,8 +950,8 @@ func (m *Manager) Interrupt(sessionID int64) bool {
 	if err == nil && s.ContainerID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Cmd: []string{"sh", "-c",
-			`p=$(cat ` + pidFile + ` 2>/dev/null) && kill -INT $p 2>/dev/null; sleep 3; kill -TERM $p 2>/dev/null; true`}})
+		_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Cmd: []string{"bash", "-c",
+			killTreeSh + `p=$(cat ` + pidFile + ` 2>/dev/null) && { kill -INT $p 2>/dev/null; sleep 3; killtree $p TERM; sleep 2; killtree $p KILL; }; true`}})
 	}
 	m.status(sessionID, "Interrupted by user")
 	return true
@@ -924,6 +1016,10 @@ func (t *tailBuffer) String() string {
 	defer t.mu.Unlock()
 	return strings.Join(t.lines, "\n")
 }
+
+// killTreeSh defines `killtree <pid> <signal>`: signals a process and all its
+// descendants (children first), so commands the agent started don't linger.
+const killTreeSh = `killtree() { local c; for c in $(pgrep -P "$1"); do killtree "$c" "$2"; done; kill -"$2" "$1" 2>/dev/null; }; `
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 

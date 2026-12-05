@@ -102,6 +102,8 @@ export type Session = {
   pr_url: string;
   model: string;
   effort: string;
+  wait_until: number;
+  wait_reason: "" | "limit" | "retry" | "restart";
   total_cost_usd: number;
   queued_prompts: number;
   created_at: number;

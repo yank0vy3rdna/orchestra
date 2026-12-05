@@ -157,6 +157,14 @@ var migrations = []string{
 		created_at   INTEGER NOT NULL
 	);
 	CREATE INDEX uploads_session ON uploads(session_id, id);`,
+	// 5: automatic retries / waiting for subscription limits
+	`ALTER TABLE prompts ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE prompts ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE prompts ADD COLUMN resume INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE prompts ADD COLUMN started INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE sessions ADD COLUMN wait_until INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE sessions ADD COLUMN wait_reason TEXT NOT NULL DEFAULT '';
+	UPDATE prompts SET started = 1 WHERE status = 'running';`,
 }
 
 func (s *Store) migrate() error {

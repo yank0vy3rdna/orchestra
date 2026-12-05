@@ -174,3 +174,30 @@ func TestUploadNames(t *testing.T) {
 		t.Fatal("expected 3 unannounced")
 	}
 }
+
+func TestRecoverAfterRestartResumes(t *testing.T) {
+	s := newStore(t)
+	p := &Project{Name: "p"}
+	_ = s.SaveProject(p)
+	sess := &Session{ProjectID: p.ID, Title: "t", Status: StatusReady}
+	_ = s.CreateSession(sess)
+	a := &Prompt{SessionID: sess.ID, Text: "started one", Source: "web"}
+	_ = s.EnqueuePrompt(a)
+	_ = s.SetPromptStatus(a.ID, PromptRunning)
+	_ = s.MarkPromptStarted(a.ID)
+	_ = s.UpdateSession(sess.ID, map[string]any{"status": StatusWorking})
+
+	got, err := s.RecoverAfterRestart()
+	if err != nil || len(got) != 1 || got[0].PromptID != a.ID {
+		t.Fatalf("interrupted: %v %v", got, err)
+	}
+	q, _ := s.NextQueuedPrompts()
+	if len(q) != 1 || !q[0].Resume {
+		t.Fatalf("expected the prompt requeued as a resume: %+v", q)
+	}
+	// a retry scheduled in the future is not picked up yet
+	_ = s.RequeuePrompt(a.ID, now()+60_000, true, true)
+	if q, _ := s.NextQueuedPrompts(); len(q) != 0 {
+		t.Fatal("not_before ignored")
+	}
+}

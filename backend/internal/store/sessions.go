@@ -35,6 +35,8 @@ type Session struct {
 	PRURL           string  `json:"pr_url"`
 	Model           string  `json:"model"`
 	Effort          string  `json:"effort"`
+	WaitUntil       int64   `json:"wait_until"`  // unix ms; >now while waiting for a retry or a limit reset
+	WaitReason      string  `json:"wait_reason"` // limit | retry
 	TotalCostUSD    float64 `json:"total_cost_usd"`
 	QueuedPrompts   int     `json:"queued_prompts"`
 	CreatedAt       int64   `json:"created_at"`
@@ -43,14 +45,14 @@ type Session struct {
 }
 
 const sessionSelect = `SELECT s.id, s.project_id, p.name, s.title, s.status, s.error, s.container_id, s.container_state,
-	s.claude_session_id, s.tg_thread_id, s.pr_url, s.model, s.effort, s.total_cost_usd, s.created_at, s.updated_at, s.last_activity_at,
+	s.claude_session_id, s.tg_thread_id, s.pr_url, s.model, s.effort, s.wait_until, s.wait_reason, s.total_cost_usd, s.created_at, s.updated_at, s.last_activity_at,
 	(SELECT COUNT(*) FROM prompts q WHERE q.session_id = s.id AND q.status = 'queued')
 	FROM sessions s JOIN projects p ON p.id = s.project_id`
 
 func scanSession(r interface{ Scan(...any) error }) (*Session, error) {
 	var x Session
 	err := r.Scan(&x.ID, &x.ProjectID, &x.ProjectName, &x.Title, &x.Status, &x.Error, &x.ContainerID, &x.ContainerState,
-		&x.ClaudeSessionID, &x.TGThreadID, &x.PRURL, &x.Model, &x.Effort, &x.TotalCostUSD, &x.CreatedAt, &x.UpdatedAt, &x.LastActivityAt, &x.QueuedPrompts)
+		&x.ClaudeSessionID, &x.TGThreadID, &x.PRURL, &x.Model, &x.Effort, &x.WaitUntil, &x.WaitReason, &x.TotalCostUSD, &x.CreatedAt, &x.UpdatedAt, &x.LastActivityAt, &x.QueuedPrompts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -109,7 +111,7 @@ func (s *Store) CreateSession(x *Session) error {
 // UpdateSession sets arbitrary whitelisted columns.
 func (s *Store) UpdateSession(id int64, fields map[string]any) error {
 	allowed := map[string]bool{"title": true, "status": true, "error": true, "container_id": true, "container_state": true,
-		"claude_session_id": true, "tg_thread_id": true, "pr_url": true, "last_activity_at": true, "model": true, "effort": true}
+		"claude_session_id": true, "tg_thread_id": true, "pr_url": true, "last_activity_at": true, "model": true, "effort": true, "wait_until": true, "wait_reason": true}
 	q := "UPDATE sessions SET updated_at = ?"
 	args := []any{now()}
 	for k, v := range fields {
@@ -210,6 +212,9 @@ type Prompt struct {
 	Status     string `json:"status"`
 	CreatedAt  int64  `json:"created_at"`
 	FinishedAt int64  `json:"finished_at"`
+	Attempts   int    `json:"attempts"`
+	Resume     bool   `json:"resume"`  // continue the interrupted conversation instead of re-sending the text
+	Started    bool   `json:"started"` // Claude accepted the prompt (it is in the transcript)
 }
 
 func (s *Store) EnqueuePrompt(p *Prompt) error {
@@ -227,12 +232,12 @@ func (s *Store) EnqueuePrompt(p *Prompt) error {
 // NextQueuedPrompts returns the oldest queued prompt for every session that
 // has no running prompt and is ready.
 func (s *Store) NextQueuedPrompts() ([]*Prompt, error) {
-	rows, err := s.db.Query(`SELECT q.id, q.session_id, q.text, q.source, q.status, q.created_at FROM prompts q
+	rows, err := s.db.Query(`SELECT q.id, q.session_id, q.text, q.source, q.status, q.created_at, q.attempts, q.resume, q.started FROM prompts q
 		JOIN sessions s ON s.id = q.session_id
-		WHERE q.status = 'queued' AND s.status = 'ready'
+		WHERE q.status = 'queued' AND s.status = 'ready' AND q.not_before <= ?
 		AND q.id = (SELECT MIN(id) FROM prompts q2 WHERE q2.session_id = q.session_id AND q2.status = 'queued')
 		AND NOT EXISTS (SELECT 1 FROM prompts r WHERE r.session_id = q.session_id AND r.status = 'running')
-		ORDER BY q.id`)
+		ORDER BY q.id`, now())
 	if err != nil {
 		return nil, err
 	}
@@ -240,9 +245,11 @@ func (s *Store) NextQueuedPrompts() ([]*Prompt, error) {
 	out := []*Prompt{}
 	for rows.Next() {
 		var p Prompt
-		if err := rows.Scan(&p.ID, &p.SessionID, &p.Text, &p.Source, &p.Status, &p.CreatedAt); err != nil {
+		var resume, started int
+		if err := rows.Scan(&p.ID, &p.SessionID, &p.Text, &p.Source, &p.Status, &p.CreatedAt, &p.Attempts, &resume, &started); err != nil {
 			return nil, err
 		}
+		p.Resume, p.Started = resume == 1, started == 1
 		out = append(out, &p)
 	}
 	return out, rows.Err()
@@ -265,13 +272,50 @@ func (s *Store) ClearQueue(sessionID int64) (int64, error) {
 	return res.RowsAffected()
 }
 
-// RecoverAfterRestart marks interrupted work as failed and resets statuses.
-func (s *Store) RecoverAfterRestart() error {
-	if _, err := s.db.Exec(`UPDATE prompts SET status = 'failed', finished_at = ? WHERE status = 'running'`, now()); err != nil {
-		return err
+// MarkPromptStarted records that Claude accepted the prompt.
+func (s *Store) MarkPromptStarted(id int64) error {
+	_, err := s.db.Exec(`UPDATE prompts SET started = 1 WHERE id = ?`, id)
+	return err
+}
+
+// RequeuePrompt puts an interrupted prompt back in the queue to run at
+// notBefore (unix ms); resume=true continues the conversation.
+func (s *Store) RequeuePrompt(id int64, notBefore int64, resume, countAttempt bool) error {
+	inc := 0
+	if countAttempt {
+		inc = 1
 	}
-	if _, err := s.db.Exec(`UPDATE sessions SET status = 'ready' WHERE status = 'working'`); err != nil {
-		return err
+	_, err := s.db.Exec(`UPDATE prompts SET status = 'queued', not_before = ?, resume = ?, attempts = attempts + ? WHERE id = ?`,
+		notBefore, b2i(resume), inc, id)
+	return err
+}
+
+// Interrupted describes a prompt that was running when Orchestra stopped.
+type Interrupted struct {
+	PromptID  int64
+	SessionID int64
+}
+
+// RecoverAfterRestart requeues prompts that were running when Orchestra
+// stopped (they continue the conversation) and resets session statuses.
+func (s *Store) RecoverAfterRestart() ([]Interrupted, error) {
+	rows, err := s.db.Query(`SELECT id, session_id FROM prompts WHERE status = 'running'`)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	var out []Interrupted
+	for rows.Next() {
+		var it Interrupted
+		if err := rows.Scan(&it.PromptID, &it.SessionID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	rows.Close()
+	if _, err := s.db.Exec(`UPDATE prompts SET status = 'queued', resume = started WHERE status = 'running'`); err != nil {
+		return nil, err
+	}
+	_, err = s.db.Exec(`UPDATE sessions SET status = 'ready' WHERE status = 'working'`)
+	return out, err
 }

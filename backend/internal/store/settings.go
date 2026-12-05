@@ -31,6 +31,7 @@ const (
 	KeyDefaultModel    = "default_model"
 	KeyDefaultEffort   = "default_effort"
 	KeyPublicURL       = "public_url"
+	KeyLimitedUntil    = "limited_until" // unix ms: subscription limit hit, no turns until then
 	secretSuffix       = ".secret"
 	DefaultMaxRunning  = 2
 	DefaultIdleMinutes = 20

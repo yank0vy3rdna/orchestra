@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatItems } from "@/components/ChatView";
 import { SessionModel } from "@/components/SessionModel";
-import { SessionStatusBadge } from "@/components/SessionStatus";
+import { isWaiting, SessionStatusBadge, waitTime } from "@/components/SessionStatus";
 import { SessionTerminal } from "@/components/Terminal";
 import { Alert, Badge, Button, Input, Spinner, Textarea } from "@/components/ui";
 import { api, errorMessage, uploadFiles, wsURL } from "@/lib/api";
@@ -356,6 +356,14 @@ function ChatPane({ id, session, events, working }: { id: number; session: Sessi
       </div>
       <div className="border-t border-line bg-panel/50 px-4 py-3 sm:px-6">
         <div className="mx-auto max-w-4xl">
+          {session.status === "ready" && isWaiting(session) && (
+            <div className="mb-2 flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
+              <span>{t(session.wait_reason === "limit" ? "wait.limitBanner" : "wait.retryBanner", { t: waitTime(session.wait_until) })}</span>
+              <button className="text-xs underline hover:text-fg" onClick={() => api(`/api/sessions/${id}/clear-queue`, { method: "POST" })}>
+                {t("wait.cancel")}
+              </button>
+            </div>
+          )}
           {(working || session.queued_prompts > 0) && (
             <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted">
               {working && (
