@@ -1,0 +1,7 @@
+# build output
+/backend/internal/web/dist/*
+!/backend/internal/web/dist/.gitkeep
+/bin/
+/data/
+/deploy/.env
+.DS_Store

@@ -1,0 +1,6 @@
+# ORCHESTRA_DOMAIN is a domain name (automatic HTTPS via Let's Encrypt)
+# or ":80" to serve plain HTTP on the server IP.
+{$ORCHESTRA_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy orchestra:8080
+}

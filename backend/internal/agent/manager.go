@@ -1,0 +1,881 @@
+// Package agent manages session containers and runs Claude Code turns.
+package agent
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yank0vy3rdna/orchestra/internal/docker"
+	"github.com/yank0vy3rdna/orchestra/internal/store"
+)
+
+// Event kinds stored in the events table.
+const (
+	KindPrompt = "prompt" // {"text","source"}
+	KindClaude = "claude" // raw stream-json line from claude
+	KindStatus = "status" // {"text"} orchestra progress message
+	KindError  = "error"  // {"text"}
+	KindTurn   = "turn"   // {"state":"started"|"finished", ...}
+)
+
+// Notifier receives session lifecycle notifications (Telegram).
+type Notifier interface {
+	SessionCreated(s *store.Session)
+	TurnStarted(s *store.Session, p *store.Prompt)
+	TurnFinished(s *store.Session, result TurnResult)
+}
+
+type TurnResult struct {
+	Text      string  `json:"text"`
+	IsError   bool    `json:"is_error"`
+	CostUSD   float64 `json:"cost_usd"`
+	Duration  int64   `json:"duration_ms"`
+	NumTurns  int     `json:"num_turns"`
+	PRURL     string  `json:"pr_url,omitempty"`
+	Cancelled bool    `json:"cancelled,omitempty"`
+}
+
+type Manager struct {
+	store *store.Store
+	rt    *docker.Runtime
+	hub   *Hub
+	image string
+	log   *slog.Logger
+
+	mu        sync.Mutex
+	notifier  Notifier
+	running   map[int64]*turn // session id -> active turn
+	terminals map[int64]int   // session id -> attached terminals
+	sessLocks map[int64]*sync.Mutex
+	waiting   map[int64]bool // sessions told they wait for a container slot
+	wake      chan struct{}
+}
+
+type turn struct {
+	cancel    context.CancelFunc
+	cancelled bool
+}
+
+func NewManager(st *store.Store, rt *docker.Runtime, hub *Hub, image string, log *slog.Logger) *Manager {
+	return &Manager{
+		store: st, rt: rt, hub: hub, image: image, log: log,
+		running: map[int64]*turn{}, terminals: map[int64]int{}, sessLocks: map[int64]*sync.Mutex{}, waiting: map[int64]bool{},
+		wake: make(chan struct{}, 1),
+	}
+}
+
+func (m *Manager) SetNotifier(n Notifier) {
+	m.mu.Lock()
+	m.notifier = n
+	m.mu.Unlock()
+}
+
+func (m *Manager) getNotifier() Notifier {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.notifier
+}
+
+func (m *Manager) Hub() *Hub                { return m.hub }
+func (m *Manager) Runtime() *docker.Runtime { return m.rt }
+func (m *Manager) Image() string            { return m.image }
+
+func (m *Manager) lock(sessionID int64) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.sessLocks[sessionID]
+	if !ok {
+		l = &sync.Mutex{}
+		m.sessLocks[sessionID] = l
+	}
+	return l
+}
+
+func (m *Manager) kick() {
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run starts the background scheduler and reaper. Blocks until ctx is done.
+func (m *Manager) Run(ctx context.Context) {
+	if err := m.store.RecoverAfterRestart(); err != nil {
+		m.log.Error("recover after restart", "err", err)
+	}
+	m.reconcile(ctx)
+	tick := time.NewTicker(3 * time.Second)
+	reap := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	defer reap.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			m.schedule(ctx)
+		case <-m.wake:
+			m.schedule(ctx)
+		case <-reap.C:
+			m.reapIdle(ctx)
+		}
+	}
+}
+
+// reconcile syncs container_state with Docker after a restart.
+func (m *Manager) reconcile(ctx context.Context) {
+	sessions, err := m.store.ListSessions(0)
+	if err != nil {
+		return
+	}
+	for _, s := range sessions {
+		exists, running, err := m.rt.State(ctx, s.ContainerID)
+		if err != nil {
+			continue
+		}
+		state := store.ContainerNone
+		if exists {
+			state = store.ContainerStopped
+			if running {
+				state = store.ContainerRunning
+			}
+		}
+		if state != s.ContainerState {
+			_ = m.store.UpdateSession(s.ID, map[string]any{"container_state": state})
+		}
+	}
+}
+
+func (m *Manager) emit(sessionID int64, kind string, payload any) {
+	e, err := m.store.AddEvent(sessionID, kind, payload)
+	if err != nil {
+		m.log.Error("add event", "err", err)
+		return
+	}
+	m.hub.Publish(e)
+}
+
+func (m *Manager) status(sessionID int64, format string, args ...any) {
+	m.emit(sessionID, KindStatus, map[string]string{"text": fmt.Sprintf(format, args...)})
+}
+
+func (m *Manager) publishSession(id int64) *store.Session {
+	s, err := m.store.GetSession(id)
+	if err != nil {
+		return nil
+	}
+	m.hub.PublishSession(s)
+	return s
+}
+
+func (m *Manager) update(id int64, fields map[string]any) {
+	if err := m.store.UpdateSession(id, fields); err != nil {
+		m.log.Error("update session", "id", id, "err", err)
+	}
+	m.publishSession(id)
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+// CreateSession registers a session and provisions it in the background. The
+// optional first prompt is queued and runs once provisioning finishes.
+func (m *Manager) CreateSession(projectID int64, title, firstPrompt, source string) (*store.Session, error) {
+	if _, err := m.store.GetProject(projectID); err != nil {
+		return nil, err
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = titleFromPrompt(firstPrompt)
+	}
+	s := &store.Session{ProjectID: projectID, Title: title, Status: store.StatusProvisioning}
+	if err := m.store.CreateSession(s); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(firstPrompt) != "" {
+		if _, err := m.Enqueue(s.ID, firstPrompt, source); err != nil {
+			return nil, err
+		}
+	}
+	full := m.publishSession(s.ID)
+	if n := m.getNotifier(); n != nil && full != nil {
+		go n.SessionCreated(full)
+	}
+	go m.provision(s.ID)
+	return full, nil
+}
+
+func titleFromPrompt(p string) string {
+	p = strings.TrimSpace(strings.Split(strings.TrimSpace(p), "\n")[0])
+	if p == "" {
+		return "New session " + time.Now().Format("02.01 15:04")
+	}
+	r := []rune(p)
+	if len(r) > 60 {
+		return string(r[:57]) + "..."
+	}
+	return p
+}
+
+func (m *Manager) provision(sessionID int64) {
+	l := m.lock(sessionID)
+	l.Lock()
+	defer l.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	if err := m.doProvision(ctx, sessionID); err != nil {
+		m.log.Error("provision failed", "session", sessionID, "err", err)
+		m.emit(sessionID, KindError, map[string]string{"text": "Provisioning failed: " + err.Error()})
+		m.update(sessionID, map[string]any{"status": store.StatusFailed, "error": err.Error()})
+		return
+	}
+	m.update(sessionID, map[string]any{"status": store.StatusReady, "error": ""})
+	m.status(sessionID, "Session is ready")
+	m.kick()
+}
+
+func (m *Manager) doProvision(ctx context.Context, sessionID int64) error {
+	s, err := m.store.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if err := m.ensureContainer(ctx, s); err != nil {
+		return err
+	}
+	s, _ = m.store.GetSession(sessionID)
+	env, err := m.loadEnv(s)
+	if err != nil {
+		return err
+	}
+	if err := m.syncFiles(ctx, s, env); err != nil {
+		return err
+	}
+	if env.Repo.Valid() {
+		m.status(sessionID, "Cloning %s…", env.Repo.FullName())
+		script := fmt.Sprintf(`set -e
+if [ -d %[1]s/.git ]; then echo "workspace already cloned"; exit 0; fi
+rm -rf %[1]s
+git clone %[2]s %[1]s 2>&1
+`, docker.Workspace, shellQuote(env.Repo.SSHURL()))
+		if env.Project.DefaultBranch != "" {
+			script += fmt.Sprintf("cd %s && git checkout %s 2>&1\n", docker.Workspace, shellQuote(env.Project.DefaultBranch))
+		}
+		if err := m.runScript(ctx, s, env, script, docker.AgentHome); err != nil {
+			return fmt.Errorf("git clone: %w", err)
+		}
+	} else {
+		if err := m.runScript(ctx, s, env, fmt.Sprintf("mkdir -p %[1]s && cd %[1]s && (test -d .git || git init -q)", docker.Workspace), docker.AgentHome); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(env.Project.SetupScript) != "" {
+		m.status(sessionID, "Running project setup script…")
+		if err := m.runScript(ctx, s, env, "set -e\n"+env.Project.SetupScript, docker.Workspace); err != nil {
+			return fmt.Errorf("setup script: %w", err)
+		}
+	}
+	return nil
+}
+
+// runScript runs a bash script as the agent user, streaming output as status events.
+func (m *Manager) runScript(ctx context.Context, s *store.Session, env *sessionEnv, script, dir string) error {
+	p, err := m.rt.Exec(ctx, s.ContainerID, docker.ExecOpts{
+		Cmd: []string{"bash", "-lc", script}, Env: env.execEnv(), WorkDir: dir,
+	})
+	if err != nil {
+		return err
+	}
+	var tail tailBuffer
+	stream := func(r io.Reader) {
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			tail.Add(line)
+			m.emit(s.ID, KindStatus, map[string]string{"text": line, "stream": "output"})
+		}
+	}
+	done := make(chan struct{})
+	go func() { stream(p.Stderr); close(done) }()
+	stream(p.Stdout)
+	<-done
+	code, err := p.Wait(ctx)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("exit code %d: %s", code, tail.String())
+	}
+	return nil
+}
+
+// ensureContainer makes sure the session container exists and is running,
+// evicting idle containers when over the concurrency limit.
+func (m *Manager) ensureContainer(ctx context.Context, s *store.Session) error {
+	exists, running, err := m.rt.State(ctx, s.ContainerID)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
+	if running {
+		if s.ContainerState != store.ContainerRunning {
+			m.update(s.ID, map[string]any{"container_state": store.ContainerRunning})
+		}
+		return nil
+	}
+	if err := m.makeRoom(ctx, s.ID); err != nil {
+		return err
+	}
+	p, err := m.store.GetProject(s.ProjectID)
+	if err != nil {
+		return err
+	}
+	id := s.ContainerID
+	if !exists {
+		if err := m.rt.Ping(ctx); err != nil {
+			return fmt.Errorf("docker is not reachable: %w", err)
+		}
+		if !m.rt.ImageExists(ctx, m.image) {
+			return fmt.Errorf("agent image %q not found; build it with `docker compose -f deploy/docker-compose.yml --profile build build agent`", m.image)
+		}
+		m.status(s.ID, "Creating container…")
+		lim := m.store.Limits()
+		m.rt.RemoveByName(ctx, docker.ContainerName(s.ID))
+		id, err = m.rt.CreateSession(ctx, docker.SessionSpec{
+			SessionID: s.ID, Image: m.image, DinD: p.DockerEnabled, MemoryMB: lim.MemoryMB, CPUs: lim.CPUs,
+		})
+		if err != nil {
+			return fmt.Errorf("create container: %w", err)
+		}
+		m.update(s.ID, map[string]any{"container_id": id, "container_state": store.ContainerStopped})
+	} else {
+		m.status(s.ID, "Starting container…")
+	}
+	if err := m.rt.Start(ctx, id); err != nil {
+		return fmt.Errorf("start container: %w", err)
+	}
+	// wait for the entrypoint to finish (home dir initialised, dockerd up)
+	for i := 0; i < 60; i++ {
+		_, _, code, err := m.rt.Run(ctx, id, docker.ExecOpts{Cmd: []string{"test", "-f", "/tmp/orchestra-ready"}, User: "root"})
+		if err == nil && code == 0 {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	m.update(s.ID, map[string]any{"container_state": store.ContainerRunning})
+	return nil
+}
+
+// makeRoom stops least-recently-active idle containers until a new one fits.
+func (m *Manager) makeRoom(ctx context.Context, exceptID int64) error {
+	limit := m.store.Limits().MaxRunning
+	running, err := m.store.SessionsWithContainer()
+	if err != nil {
+		return err
+	}
+	count := 0
+	for _, r := range running {
+		if r.ID != exceptID {
+			count++
+		}
+	}
+	for _, r := range running { // oldest activity first
+		if count < limit {
+			return nil
+		}
+		if r.ID == exceptID || r.Status == store.StatusWorking || r.Status == store.StatusProvisioning || m.terminalCount(r.ID) > 0 {
+			continue
+		}
+		m.log.Info("stopping idle container to make room", "session", r.ID)
+		m.status(r.ID, "Container stopped to free resources for another session")
+		if err := m.rt.Stop(ctx, r.ContainerID); err != nil {
+			return err
+		}
+		m.update(r.ID, map[string]any{"container_state": store.ContainerStopped})
+		count--
+	}
+	if count >= limit {
+		return ErrNoCapacity
+	}
+	return nil
+}
+
+var ErrNoCapacity = errors.New("all container slots are busy (see Settings → Limits)")
+
+func (m *Manager) reapIdle(ctx context.Context) {
+	idle := time.Duration(m.store.Limits().IdleMinutes) * time.Minute
+	running, err := m.store.SessionsWithContainer()
+	if err != nil {
+		return
+	}
+	for _, s := range running {
+		if s.Status != store.StatusReady || s.QueuedPrompts > 0 || m.terminalCount(s.ID) > 0 {
+			continue
+		}
+		if time.Since(time.UnixMilli(s.LastActivityAt)) < idle {
+			continue
+		}
+		m.log.Info("stopping idle container", "session", s.ID)
+		if err := m.rt.Stop(ctx, s.ContainerID); err != nil {
+			m.log.Error("stop idle", "err", err)
+			continue
+		}
+		m.status(s.ID, "Container stopped after %d idle minutes; it will start again with the next prompt", int(idle.Minutes()))
+		m.update(s.ID, map[string]any{"container_state": store.ContainerStopped})
+	}
+}
+
+func (m *Manager) syncFiles(ctx context.Context, s *store.Session, env *sessionEnv) error {
+	files, err := env.files()
+	if err != nil {
+		return err
+	}
+	// drop keys of servers detached from the project
+	_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Cmd: []string{"sh", "-c", "rm -f ~/.ssh/server_* ~/.ssh/github"}, Env: env.execEnv()})
+	if err := m.rt.WriteFiles(ctx, s.ContainerID, files); err != nil {
+		return fmt.Errorf("write config files: %w", err)
+	}
+	// claude CLI expects onboarding to be completed for interactive use
+	_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Env: env.execEnv(), Cmd: []string{"sh", "-c",
+		`test -f ~/.claude.json || echo '{"hasCompletedOnboarding":true,"bypassPermissionsModeAccepted":true}' > ~/.claude.json`}})
+	return nil
+}
+
+// StartContainer / StopContainer are manual controls from the UI.
+func (m *Manager) StartContainer(ctx context.Context, sessionID int64) error {
+	s, err := m.store.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if s.Status == store.StatusProvisioning || s.Status == store.StatusFailed {
+		return errors.New("session is not provisioned yet")
+	}
+	if _, running, err := m.rt.State(ctx, s.ContainerID); err == nil && running {
+		_ = m.store.TouchSession(sessionID)
+		return nil // already up; files are synced before each turn
+	}
+	l := m.lock(sessionID)
+	l.Lock()
+	defer l.Unlock()
+	if err := m.ensureContainer(ctx, s); err != nil {
+		return err
+	}
+	s, _ = m.store.GetSession(sessionID)
+	env, err := m.loadEnv(s)
+	if err != nil {
+		return err
+	}
+	_ = m.store.TouchSession(sessionID)
+	return m.syncFiles(ctx, s, env)
+}
+
+func (m *Manager) StopContainer(ctx context.Context, sessionID int64) error {
+	s, err := m.store.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	m.Interrupt(sessionID)
+	if err := m.rt.Stop(ctx, s.ContainerID); err != nil {
+		return err
+	}
+	m.update(sessionID, map[string]any{"container_state": store.ContainerStopped})
+	return nil
+}
+
+// Retry re-runs provisioning for a failed session.
+func (m *Manager) Retry(sessionID int64) error {
+	s, err := m.store.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if s.Status != store.StatusFailed {
+		return errors.New("session is not in failed state")
+	}
+	m.update(sessionID, map[string]any{"status": store.StatusProvisioning, "error": ""})
+	go m.provision(sessionID)
+	return nil
+}
+
+func (m *Manager) DeleteSession(ctx context.Context, sessionID int64) error {
+	s, err := m.store.GetSession(sessionID)
+	if err != nil {
+		return err
+	}
+	m.Interrupt(sessionID)
+	if err := m.rt.RemoveSession(ctx, s.ContainerID, s.ID); err != nil {
+		return err
+	}
+	return m.store.DeleteSession(sessionID)
+}
+
+// SetTelegramThread links a session to its Telegram forum topic.
+func (m *Manager) SetTelegramThread(sessionID, threadID int64) {
+	m.update(sessionID, map[string]any{"tg_thread_id": threadID})
+}
+
+// ClearQueue drops queued prompts of a session.
+func (m *Manager) ClearQueue(sessionID int64) (int64, error) {
+	n, err := m.store.ClearQueue(sessionID)
+	m.publishSession(sessionID)
+	return n, err
+}
+
+// ---------------------------------------------------------------- turns
+
+func (m *Manager) Enqueue(sessionID int64, text, source string) (*store.Prompt, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, errors.New("empty prompt")
+	}
+	p := &store.Prompt{SessionID: sessionID, Text: text, Source: source}
+	if err := m.store.EnqueuePrompt(p); err != nil {
+		return nil, err
+	}
+	_ = m.store.TouchSession(sessionID)
+	m.publishSession(sessionID)
+	m.kick()
+	return p, nil
+}
+
+func (m *Manager) IsWorking(sessionID int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.running[sessionID]
+	return ok
+}
+
+func (m *Manager) schedule(ctx context.Context) {
+	prompts, err := m.store.NextQueuedPrompts()
+	if err != nil {
+		m.log.Error("queue", "err", err)
+		return
+	}
+	for _, p := range prompts {
+		m.mu.Lock()
+		_, busy := m.running[p.SessionID]
+		if busy {
+			m.mu.Unlock()
+			continue
+		}
+		tctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
+		t := &turn{cancel: cancel}
+		m.running[p.SessionID] = t
+		m.mu.Unlock()
+		go m.runTurn(tctx, t, p)
+	}
+}
+
+func (m *Manager) finishTurn(sessionID int64) {
+	m.mu.Lock()
+	if t, ok := m.running[sessionID]; ok {
+		t.cancel()
+		delete(m.running, sessionID)
+	}
+	m.mu.Unlock()
+	m.kick()
+}
+
+var prRe = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
+
+func (m *Manager) runTurn(ctx context.Context, t *turn, p *store.Prompt) {
+	sid := p.SessionID
+	defer m.finishTurn(sid)
+	l := m.lock(sid)
+	l.Lock()
+	defer l.Unlock()
+
+	if s, err := m.store.GetSession(sid); err == nil {
+		if err := m.ensureContainer(ctx, s); errors.Is(err, ErrNoCapacity) {
+			// leave the prompt queued and retry once a slot frees up
+			m.mu.Lock()
+			first := !m.waiting[sid]
+			m.waiting[sid] = true
+			m.mu.Unlock()
+			if first {
+				m.status(sid, "Waiting for a free container slot…")
+			}
+			time.Sleep(10 * time.Second)
+			return
+		}
+	}
+	m.mu.Lock()
+	delete(m.waiting, sid)
+	m.mu.Unlock()
+	_ = m.store.SetPromptStatus(p.ID, store.PromptRunning)
+	m.update(sid, map[string]any{"status": store.StatusWorking, "last_activity_at": time.Now().UnixMilli()})
+	m.emit(sid, KindPrompt, map[string]any{"text": p.Text, "source": p.Source, "prompt_id": p.ID})
+	s, _ := m.store.GetSession(sid)
+	if n := m.getNotifier(); n != nil && s != nil {
+		go n.TurnStarted(s, p)
+	}
+
+	res, err := m.execTurn(ctx, sid, p)
+	m.mu.Lock()
+	res.Cancelled = t.cancelled
+	m.mu.Unlock()
+	if err != nil {
+		res.IsError = true
+		if res.Text == "" {
+			res.Text = err.Error()
+		}
+		m.emit(sid, KindError, map[string]string{"text": err.Error()})
+	}
+	status := store.PromptDone
+	if res.IsError {
+		status = store.PromptFailed
+	}
+	_ = m.store.SetPromptStatus(p.ID, status)
+	if res.CostUSD > 0 {
+		_ = m.store.AddSessionCost(sid, res.CostUSD)
+	}
+	fields := map[string]any{"status": store.StatusReady, "last_activity_at": time.Now().UnixMilli()}
+	if res.PRURL != "" {
+		fields["pr_url"] = res.PRURL
+	}
+	m.update(sid, fields)
+	m.emit(sid, KindTurn, map[string]any{"state": "finished", "result": res})
+	if n := m.getNotifier(); n != nil {
+		if s, err := m.store.GetSession(sid); err == nil {
+			go n.TurnFinished(s, res)
+		}
+	}
+}
+
+func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (TurnResult, error) {
+	var res TurnResult
+	s, err := m.store.GetSession(sid)
+	if err != nil {
+		return res, err
+	}
+	if err := m.ensureContainer(ctx, s); err != nil {
+		return res, err
+	}
+	s, _ = m.store.GetSession(sid)
+	env, err := m.loadEnv(s)
+	if err != nil {
+		return res, err
+	}
+	if env.Claude == "" {
+		return res, errors.New("Claude is not logged in (Settings → Claude)")
+	}
+	if err := m.syncFiles(ctx, s, env); err != nil {
+		return res, err
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		claudeID := s.ClaudeSessionID
+		args := []string{"-p", "--output-format", "stream-json", "--verbose",
+			"--dangerously-skip-permissions",
+			"--append-system-prompt-file", contextFile,
+			"--mcp-config", mcpFile, "--strict-mcp-config"}
+		if env.Model != "" {
+			args = append(args, "--model", env.Model)
+		}
+		if claudeID != "" {
+			args = append(args, "--resume", claudeID)
+		} else {
+			claudeID = newUUID()
+			args = append(args, "--session-id", claudeID)
+		}
+		cmd := append([]string{"bash", "-c", `echo $$ > ` + pidFile + `; exec claude "$@"`, "claude"}, args...)
+		proc, err := m.rt.Exec(ctx, s.ContainerID, docker.ExecOpts{
+			Cmd: cmd, Env: env.execEnv(), WorkDir: docker.Workspace, Stdin: strings.NewReader(p.Text),
+		})
+		if err != nil {
+			return res, err
+		}
+		var stderr tailBuffer
+		errDone := make(chan struct{})
+		go func() {
+			sc := bufio.NewScanner(proc.Stderr)
+			for sc.Scan() {
+				stderr.Add(sc.Text())
+			}
+			close(errDone)
+		}()
+		gotResult := false
+		var lastText string
+		sc := bufio.NewScanner(proc.Stdout)
+		sc.Buffer(make([]byte, 1024*1024), 32*1024*1024)
+		for sc.Scan() {
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 || line[0] != '{' {
+				continue
+			}
+			raw := append([]byte(nil), line...)
+			var head struct {
+				Type      string  `json:"type"`
+				Subtype   string  `json:"subtype"`
+				SessionID string  `json:"session_id"`
+				Result    string  `json:"result"`
+				IsError   bool    `json:"is_error"`
+				Cost      float64 `json:"total_cost_usd"`
+				Duration  int64   `json:"duration_ms"`
+				NumTurns  int     `json:"num_turns"`
+				Message   struct {
+					Content []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					} `json:"content"`
+				} `json:"message"`
+			}
+			if err := json.Unmarshal(raw, &head); err != nil {
+				continue
+			}
+			switch head.Type {
+			case "system":
+				if head.Subtype == "init" && head.SessionID != "" && head.SessionID != s.ClaudeSessionID {
+					s.ClaudeSessionID = head.SessionID
+					m.update(sid, map[string]any{"claude_session_id": head.SessionID})
+				}
+			case "assistant":
+				for _, c := range head.Message.Content {
+					if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+						lastText = c.Text
+						if u := prRe.FindAllString(c.Text, -1); len(u) > 0 {
+							res.PRURL = u[len(u)-1]
+						}
+					}
+				}
+			case "result":
+				gotResult = true
+				res.Text, res.IsError, res.CostUSD, res.Duration, res.NumTurns = head.Result, head.IsError, head.Cost, head.Duration, head.NumTurns
+				if u := prRe.FindAllString(head.Result, -1); len(u) > 0 {
+					res.PRURL = u[len(u)-1]
+				}
+			}
+			m.emit(sid, KindClaude, json.RawMessage(raw))
+		}
+		<-errDone
+		code, werr := proc.Wait(context.Background())
+		if res.Text == "" {
+			res.Text = lastText
+		}
+		if gotResult {
+			return res, nil
+		}
+		errText := stderr.String()
+		if s.ClaudeSessionID != "" && attempt == 0 && strings.Contains(errText, "No conversation found") {
+			m.status(sid, "Previous Claude conversation not found, starting a new one")
+			s.ClaudeSessionID = ""
+			m.update(sid, map[string]any{"claude_session_id": ""})
+			continue
+		}
+		if ctx.Err() != nil || m.isCancelled(sid) {
+			return TurnResult{Text: "Interrupted", IsError: true, Cancelled: true}, nil
+		}
+		if werr != nil {
+			return res, werr
+		}
+		return res, fmt.Errorf("claude exited with code %d: %s", code, strings.TrimSpace(errText))
+	}
+	return res, errors.New("claude failed")
+}
+
+func (m *Manager) isCancelled(sid int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.running[sid]
+	return ok && t.cancelled
+}
+
+// Interrupt stops the running turn (if any). Queued prompts stay queued.
+func (m *Manager) Interrupt(sessionID int64) bool {
+	m.mu.Lock()
+	t, ok := m.running[sessionID]
+	if ok {
+		t.cancelled = true
+	}
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	s, err := m.store.GetSession(sessionID)
+	if err == nil && s.ContainerID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Cmd: []string{"sh", "-c",
+			`p=$(cat ` + pidFile + ` 2>/dev/null) && kill -INT $p 2>/dev/null; sleep 3; kill -TERM $p 2>/dev/null; true`}})
+	}
+	m.status(sessionID, "Interrupted by user")
+	return true
+}
+
+// ---------------------------------------------------------------- terminal
+
+func (m *Manager) terminalCount(id int64) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.terminals[id]
+}
+
+// OpenTerminal starts an interactive shell in the session container.
+func (m *Manager) OpenTerminal(ctx context.Context, sessionID int64, rows, cols uint) (*docker.TTY, func(), error) {
+	if err := m.StartContainer(ctx, sessionID); err != nil {
+		return nil, nil, err
+	}
+	s, err := m.store.GetSession(sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err := m.loadEnv(s)
+	if err != nil {
+		return nil, nil, err
+	}
+	tty, err := m.rt.ExecTTY(ctx, s.ContainerID, docker.ExecOpts{
+		Cmd: []string{"bash", "-l"}, Env: env.execEnv(), WorkDir: docker.Workspace,
+	}, rows, cols)
+	if err != nil {
+		return nil, nil, err
+	}
+	m.mu.Lock()
+	m.terminals[sessionID]++
+	m.mu.Unlock()
+	return tty, func() {
+		m.mu.Lock()
+		m.terminals[sessionID]--
+		m.mu.Unlock()
+		_ = m.store.TouchSession(sessionID)
+	}, nil
+}
+
+// ---------------------------------------------------------------- helpers
+
+type tailBuffer struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (t *tailBuffer) Add(l string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lines = append(t.lines, l)
+	if len(t.lines) > 30 {
+		t.lines = t.lines[len(t.lines)-30:]
+	}
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return strings.Join(t.lines, "\n")
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func newUUID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}

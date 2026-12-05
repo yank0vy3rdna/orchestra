@@ -1,0 +1,42 @@
+name: orchestra
+
+services:
+  orchestra:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: orchestra-server:latest
+    restart: unless-stopped
+    environment:
+      ORCHESTRA_AGENT_IMAGE: orchestra-agent:latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - orchestra-data:/data
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [orchestra]
+    environment:
+      ORCHESTRA_DOMAIN: ${ORCHESTRA_DOMAIN:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  # Image for session containers. Built only, never run by compose:
+  #   docker compose --profile build build agent
+  agent:
+    build: ../agent-image
+    image: orchestra-agent:latest
+    profiles: ["build"]
+
+volumes:
+  orchestra-data:
+  caddy-data:
+  caddy-config:
