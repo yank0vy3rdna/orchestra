@@ -54,6 +54,7 @@ type TurnResult struct {
 	PRURL     string  `json:"pr_url,omitempty"`
 	Cancelled bool    `json:"cancelled,omitempty"`
 	Started   bool    `json:"-"` // Claude accepted the prompt
+	ResetsAt  int64   `json:"-"` // unix seconds, from the latest rate_limit_event
 }
 
 type Manager struct {
@@ -741,6 +742,10 @@ func (m *Manager) pauseTurn(sid int64, p *store.Prompt, res TurnResult, err erro
 	attempt := 0
 	if reason == "limit" {
 		until = limitWait(detail, now)
+		// the stream reports the exact reset time; prefer it over parsing the message
+		if r := time.Unix(res.ResetsAt, 0); res.ResetsAt > 0 && r.After(now) && r.Sub(now) < 8*24*time.Hour {
+			until = r.Add(time.Minute)
+		}
 		if cur := m.store.GetInt64(store.KeyLimitedUntil); cur < until.UnixMilli() {
 			_ = m.store.Set(store.KeyLimitedUntil, fmt.Sprint(until.UnixMilli()))
 		}
@@ -845,7 +850,10 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 				Cost      float64 `json:"total_cost_usd"`
 				Duration  int64   `json:"duration_ms"`
 				NumTurns  int     `json:"num_turns"`
-				Message   struct {
+				RateLimit struct {
+					ResetsAt int64 `json:"resetsAt"`
+				} `json:"rate_limit_info"`
+				Message struct {
 					Content []struct {
 						Type string `json:"type"`
 						Text string `json:"text"`
@@ -864,6 +872,10 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 				if head.Subtype == "init" && head.SessionID != "" && head.SessionID != s.ClaudeSessionID {
 					s.ClaudeSessionID = head.SessionID
 					m.update(sid, map[string]any{"claude_session_id": head.SessionID})
+				}
+			case "rate_limit_event":
+				if head.RateLimit.ResetsAt > 0 {
+					res.ResetsAt = head.RateLimit.ResetsAt
 				}
 			case "assistant":
 				for _, c := range head.Message.Content {
