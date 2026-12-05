@@ -1,12 +1,14 @@
 "use client";
 
 import { KeyRound, Pencil, Plus, Trash2, Wifi } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
-import { Alert, Button, Card, CodeBox, EmptyState, Field, Input, Modal, PageHeader, Spinner, Textarea } from "@/components/ui";
+import { SSHKeyForm } from "@/components/SSHKeyForm";
+import { Alert, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Spinner } from "@/components/ui";
 import { api, errorMessage } from "@/lib/api";
 import { useLoad } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
-import type { Server } from "@/lib/types";
+import type { Server, SSHKey } from "@/lib/types";
 
 function alias(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "server";
@@ -56,6 +58,9 @@ export default function ServersPage() {
                       {s.username}@{s.host}:{s.port}
                     </div>
                     {s.description && <div className="mt-1 text-sm text-muted">{s.description}</div>}
+                    <div className="mt-1 flex items-center gap-1 text-xs text-muted">
+                      <KeyRound className="size-3" /> {s.key_name || "—"}
+                    </div>
                     <div className="mt-1 text-xs text-muted">
                       {t("servers.alias")}: <code className="rounded bg-panel-2 px-1">ssh {alias(s.name)}</code>
                     </div>
@@ -107,25 +112,29 @@ export default function ServersPage() {
 
 function ServerForm({ server, onSaved }: { server?: Server; onSaved: () => void }) {
   const { t } = useI18n();
+  const { data: keys, setData: setKeys } = useLoad<SSHKey[]>("/api/ssh-keys");
   const [f, setF] = useState({
     name: server?.name ?? "",
     host: server?.host ?? "",
     port: server?.port ?? 22,
     username: server?.username ?? "root",
     description: server?.description ?? "",
-    private_key: "",
+    key_id: server?.key_id ?? 0,
   });
-  const [pub, setPub] = useState("");
+  const [newKey, setNewKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // default to the only/first key for new servers
+  const keyId = f.key_id || (!server && keys?.length ? keys[0].id : 0);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError("");
+    const body = { ...f, key_id: keyId };
     try {
-      if (server) await api(`/api/servers/${server.id}`, { method: "PUT", body: f });
-      else await api("/api/servers", { body: f });
+      if (server) await api(`/api/servers/${server.id}`, { method: "PUT", body });
+      else await api("/api/servers", { body });
       onSaved();
     } catch (err) {
       setError(errorMessage(err));
@@ -133,6 +142,18 @@ function ServerForm({ server, onSaved }: { server?: Server; onSaved: () => void 
       setBusy(false);
     }
   };
+
+  if (newKey) {
+    return (
+      <SSHKeyForm
+        onSaved={(k) => {
+          setKeys((prev) => [...(prev ?? []), k]);
+          setF((x) => ({ ...x, key_id: k.id }));
+        }}
+        onDone={() => setNewKey(false)}
+      />
+    );
+  }
 
   return (
     <form onSubmit={submit} className="space-y-4">
@@ -153,34 +174,31 @@ function ServerForm({ server, onSaved }: { server?: Server; onSaved: () => void 
       <Field label={t("common.description")} hint={t("servers.descHint")}>
         <Input value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
       </Field>
-      <Field label={t("servers.key")} hint={server?.has_key ? t("servers.keyKeep") : t("servers.keyHint")}>
-        <Textarea
-          value={f.private_key}
-          onChange={(e) => setF({ ...f, private_key: e.target.value })}
-          className="font-mono text-xs"
-          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-        />
-      </Field>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        onClick={async () => {
-          const r = await api<{ private_key: string; public_key: string }>("/api/servers/generate-key", { method: "POST" });
-          setF((x) => ({ ...x, private_key: r.private_key }));
-          setPub(r.public_key);
-        }}
-      >
-        <KeyRound className="size-4" /> {t("servers.generate")}
-      </Button>
-      {pub && (
-        <div className="space-y-2">
-          <p className="text-sm">{t("servers.generatedPub")}</p>
-          <CodeBox copy>{pub}</CodeBox>
+      <div className="space-y-1.5">
+        <span className="block text-sm font-medium">{t("servers.selectKey")}</span>
+        <div className="flex gap-2">
+          {keys && keys.length > 0 ? (
+            <Select value={keyId} onChange={(e) => setF({ ...f, key_id: Number(e.target.value) })}>
+              {!keyId && <option value={0}>—</option>}
+              {keys.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.name} · {k.fingerprint.slice(7, 23)}…
+                </option>
+              ))}
+            </Select>
+          ) : (
+            <span className="flex-1 self-center text-sm text-muted">{t("servers.noKeys")}</span>
+          )}
+          <Button type="button" onClick={() => setNewKey(true)}>
+            <Plus className="size-4" /> {t("servers.newKey")}
+          </Button>
         </div>
-      )}
+        <Link href="/ssh-keys/" className="text-xs text-muted underline hover:text-fg">
+          {t("servers.manageKeys")}
+        </Link>
+      </div>
       {error && <Alert>{error}</Alert>}
-      <Button variant="primary" type="submit" loading={busy}>
+      <Button variant="primary" type="submit" loading={busy} disabled={!keyId}>
         {t("common.save")}
       </Button>
     </form>

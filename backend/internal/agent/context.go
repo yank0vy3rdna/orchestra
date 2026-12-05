@@ -123,13 +123,16 @@ func (e *sessionEnv) files() ([]docker.File, error) {
 		files = append(files, docker.File{Path: home + "/.ssh/github", Content: []byte(ensureNL(e.SSHKey)), Mode: 0o600})
 		sshCfg.WriteString("Host github.com\n  User git\n  IdentityFile ~/.ssh/github\n  IdentitiesOnly yes\n\n")
 	}
+	written := map[int64]bool{} // a key shared by many servers is written once
 	for _, sv := range e.Servers {
 		alias := serverAlias(sv)
 		fmt.Fprintf(&sshCfg, "Host %s\n  HostName %s\n  Port %d\n  User %s\n", alias, sv.Host, sv.Port, sv.Username)
-		if sv.PrivateKey != "" {
-			keyPath := fmt.Sprintf("~/.ssh/server_%d", sv.ID)
-			files = append(files, docker.File{Path: fmt.Sprintf("%s/.ssh/server_%d", home, sv.ID), Content: []byte(ensureNL(sv.PrivateKey)), Mode: 0o600})
-			fmt.Fprintf(&sshCfg, "  IdentityFile %s\n  IdentitiesOnly yes\n", keyPath)
+		if sv.PrivateKey != "" && sv.KeyID != 0 {
+			if !written[sv.KeyID] {
+				written[sv.KeyID] = true
+				files = append(files, docker.File{Path: fmt.Sprintf("%s/.ssh/key_%d", home, sv.KeyID), Content: []byte(ensureNL(sv.PrivateKey)), Mode: 0o600})
+			}
+			fmt.Fprintf(&sshCfg, "  IdentityFile ~/.ssh/key_%d\n  IdentitiesOnly yes\n", sv.KeyID)
 		}
 		sshCfg.WriteString("\n")
 	}

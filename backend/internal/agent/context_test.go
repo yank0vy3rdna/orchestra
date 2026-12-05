@@ -15,9 +15,12 @@ func TestContextAndFiles(t *testing.T) {
 		Session: &store.Session{ID: 7, Title: "Fix checkout"},
 		Project: &store.Project{Name: "Shop", Description: "E-commerce", DefaultBranch: "main", DockerEnabled: true, Instructions: "Use pnpm."},
 		Repo:    repo,
-		Servers: []*store.Server{{ID: 3, Name: "Prod Web", Host: "10.0.0.5", Port: 2222, Username: "deploy", PrivateKey: "PRIVATE", Description: "nginx + app"}},
-		MCP:     []*store.MCPServer{{Name: "sentry", Transport: "http", URL: "https://mcp.sentry.dev/mcp", Headers: map[string]string{"Authorization": "Bearer x"}}},
-		SSHKey:  "GHKEY", GHToken: "ghp_x", Claude: "sk-ant-oat01-x", Author: "Me", Email: "me@x",
+		Servers: []*store.Server{
+			{ID: 3, Name: "Prod Web", Host: "10.0.0.5", Port: 2222, Username: "deploy", KeyID: 9, PrivateKey: "PRIVATE", Description: "nginx + app"},
+			{ID: 4, Name: "Prod DB", Host: "10.0.0.6", Port: 22, Username: "root", KeyID: 9, PrivateKey: "PRIVATE"},
+		},
+		MCP:    []*store.MCPServer{{Name: "sentry", Transport: "http", URL: "https://mcp.sentry.dev/mcp", Headers: map[string]string{"Authorization": "Bearer x"}}},
+		SSHKey: "GHKEY", GHToken: "ghp_x", Claude: "sk-ant-oat01-x", Author: "Me", Email: "me@x",
 	}
 	prompt := e.contextPrompt()
 	for _, want := range []string{"acme/shop", "agent/s7-", "gh pr create", "ssh prod-web", "deploy@10.0.0.5:2222", "Use pnpm.", "sentry", "Docker daemon"} {
@@ -34,11 +37,20 @@ func TestContextAndFiles(t *testing.T) {
 		byPath[f.Path] = string(f.Content)
 	}
 	cfg := byPath["/home/agent/.ssh/config"]
-	if !strings.Contains(cfg, "Host prod-web") || !strings.Contains(cfg, "Port 2222") || !strings.Contains(cfg, "IdentityFile ~/.ssh/server_3") {
+	if !strings.Contains(cfg, "Host prod-web") || !strings.Contains(cfg, "Port 2222") || strings.Count(cfg, "IdentityFile ~/.ssh/key_9") != 2 {
 		t.Errorf("ssh config:\n%s", cfg)
 	}
-	if byPath["/home/agent/.ssh/server_3"] != "PRIVATE\n" || byPath["/home/agent/.ssh/github"] != "GHKEY\n" {
+	if byPath["/home/agent/.ssh/key_9"] != "PRIVATE\n" || byPath["/home/agent/.ssh/github"] != "GHKEY\n" {
 		t.Error("keys not written")
+	}
+	keyFiles := 0
+	for _, f := range files {
+		if strings.Contains(f.Path, "/.ssh/key_") {
+			keyFiles++
+		}
+	}
+	if keyFiles != 1 {
+		t.Errorf("shared key must be written once, got %d", keyFiles)
 	}
 	var mcp struct {
 		MCPServers map[string]map[string]any `json:"mcpServers"`

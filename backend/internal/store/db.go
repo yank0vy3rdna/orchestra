@@ -32,6 +32,7 @@ func Open(dataDir string, box *secret.Box) (*Store, error) {
 	if err := s.migrate(); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	s.fillPublicKeys()
 	return s, nil
 }
 
@@ -125,6 +126,20 @@ var migrations = []string{
 		finished_at INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX prompts_queue ON prompts(status, session_id, id);`,
+	// 2: reusable SSH keys; servers reference a key instead of embedding one
+	`CREATE TABLE ssh_keys (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		name            TEXT NOT NULL UNIQUE,
+		private_key_enc TEXT NOT NULL,
+		public_key      TEXT NOT NULL DEFAULT '',
+		created_at      INTEGER NOT NULL,
+		updated_at      INTEGER NOT NULL
+	);
+	ALTER TABLE servers ADD COLUMN key_id INTEGER REFERENCES ssh_keys(id);
+	INSERT INTO ssh_keys (name, private_key_enc, created_at, updated_at)
+		SELECT name || ' key', private_key_enc, created_at, updated_at FROM servers WHERE private_key_enc != '';
+	UPDATE servers SET key_id = (SELECT k.id FROM ssh_keys k WHERE k.name = servers.name || ' key'), private_key_enc = ''
+		WHERE private_key_enc != '';`,
 }
 
 func (s *Store) migrate() error {

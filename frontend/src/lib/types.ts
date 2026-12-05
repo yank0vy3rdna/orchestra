@@ -56,8 +56,18 @@ export type Server = {
   host: string;
   port: number;
   username: string;
-  has_key: boolean;
+  key_id: number;
+  key_name: string;
   description: string;
+};
+
+export type SSHKey = {
+  id: number;
+  name: string;
+  public_key: string;
+  fingerprint: string;
+  used_by: string[];
+  created_at: number;
 };
 
 export type MCPServer = {

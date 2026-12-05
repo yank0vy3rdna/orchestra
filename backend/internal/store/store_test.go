@@ -1,7 +1,11 @@
 package store
 
 import (
+	"database/sql"
+	"path/filepath"
 	"testing"
+
+	"github.com/yank0vy3rdna/orchestra/internal/gh"
 
 	"github.com/yank0vy3rdna/orchestra/internal/secret"
 )
@@ -39,9 +43,17 @@ func TestSecretsEncryptedAtRest(t *testing.T) {
 
 func TestProjectAccessAndQueue(t *testing.T) {
 	s := newStore(t)
-	sv := &Server{Name: "prod", Host: "1.2.3.4", Username: "root", PrivateKey: "KEY"}
+	priv, _, _ := gh.GenerateKey("t")
+	key := &SSHKey{Name: "main", PrivateKey: priv}
+	if err := s.SaveSSHKey(key); err != nil {
+		t.Fatal(err)
+	}
+	sv := &Server{Name: "prod", Host: "1.2.3.4", Username: "root", KeyID: key.ID}
 	if err := s.SaveServer(sv); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.DeleteSSHKey(key.ID); err != ErrKeyInUse {
+		t.Fatalf("deleting a used key must fail, got %v", err)
 	}
 	g := &MCPServer{Name: "global", Transport: "http", URL: "https://x", Global: true, Enabled: true, Headers: map[string]string{"Authorization": "Bearer t"}}
 	l := &MCPServer{Name: "local", Transport: "stdio", Command: "npx", Enabled: true}
@@ -56,7 +68,7 @@ func TestProjectAccessAndQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	servers, _ := s.ProjectServers(p.ID)
-	if len(servers) != 1 || servers[0].PrivateKey != "KEY" {
+	if len(servers) != 1 || servers[0].PrivateKey != priv || servers[0].KeyName != "main" {
 		t.Fatalf("servers: %+v", servers)
 	}
 	mcp, _ := s.ProjectMCP(p.ID)
@@ -91,5 +103,44 @@ func TestProjectAccessAndQueue(t *testing.T) {
 	got, _ := s.GetSession(sess.ID)
 	if got.QueuedPrompts != 1 || got.ProjectName != "demo" {
 		t.Fatalf("session: %+v", got)
+	}
+}
+
+// Servers created before SSH keys existed get their key moved to ssh_keys.
+func TestMigrateServerKeys(t *testing.T) {
+	dir := t.TempDir()
+	box, _ := secret.LoadOrCreate("", dir)
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "orchestra.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, _, _ := gh.GenerateKey("old")
+	enc, _ := box.Encrypt(priv)
+	for _, q := range []string{
+		`CREATE TABLE schema_version (v INTEGER NOT NULL)`, migrations[0], `INSERT INTO schema_version VALUES (1)`,
+	} {
+		if _, err := raw.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(`INSERT INTO servers (name, host, username, private_key_enc, created_at, updated_at) VALUES ('web', 'h', 'root', ?, 1, 1)`, enc); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	s, err := Open(dir, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sv, err := s.GetServer(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sv.KeyName != "web key" || sv.PrivateKey != priv {
+		t.Fatalf("server not migrated: %+v", sv)
+	}
+	keys, _ := s.ListSSHKeys()
+	if len(keys) != 1 || keys[0].PublicKey == "" || len(keys[0].UsedBy) != 1 {
+		t.Fatalf("keys: %+v", keys[0])
 	}
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -133,16 +134,11 @@ func (s *Server) handleListServers(w http.ResponseWriter, r *http.Request) {
 var serverNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]*$`)
 
 func (s *Server) handleSaveServer(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		store.Server
-		PrivateKey string `json:"private_key"`
-	}
-	if err := readJSON(r, &req); err != nil {
+	var sv store.Server
+	if err := readJSON(r, &sv); err != nil {
 		fail(w, err)
 		return
 	}
-	sv := req.Server
-	sv.PrivateKey = strings.TrimSpace(req.PrivateKey)
 	sv.ID = 0
 	if r.PathValue("id") != "" {
 		id, err := pathID(r)
@@ -157,14 +153,12 @@ func (s *Server) handleSaveServer(w http.ResponseWriter, r *http.Request) {
 		fail(w, badRequest("name (letters, digits, - _ .), host and username are required"))
 		return
 	}
-	if sv.PrivateKey != "" {
-		if _, err := ssh.ParsePrivateKey([]byte(sv.PrivateKey + "\n")); err != nil {
-			fail(w, badRequest("invalid private key (passphrase-protected keys are not supported): %v", err))
-			return
-		}
-		sv.PrivateKey += "\n"
-	} else if sv.ID == 0 {
-		fail(w, badRequest("private key is required"))
+	if sv.KeyID == 0 {
+		fail(w, badRequest("choose an SSH key"))
+		return
+	}
+	if _, err := s.store.GetSSHKey(sv.KeyID); err != nil {
+		fail(w, badRequest("SSH key not found"))
 		return
 	}
 	if err := s.store.SaveServer(&sv); err != nil {
@@ -192,13 +186,95 @@ func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
 	ok(w, map[string]bool{"ok": true})
 }
 
-func (s *Server) handleServerGenerateKey(w http.ResponseWriter, r *http.Request) {
-	priv, pub, err := gh.GenerateKey("orchestra-agent")
+// ---------------------------------------------------------------- SSH keys
+
+func (s *Server) handleListSSHKeys(w http.ResponseWriter, r *http.Request) {
+	keys, err := s.store.ListSSHKeys()
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	ok(w, map[string]string{"private_key": priv, "public_key": pub})
+	ok(w, keys)
+}
+
+// handleSaveSSHKey creates (generate=true or private_key given) or updates a key.
+func (s *Server) handleSaveSSHKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name       string `json:"name"`
+		PrivateKey string `json:"private_key"`
+		Generate   bool   `json:"generate"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		fail(w, err)
+		return
+	}
+	k := &store.SSHKey{Name: strings.TrimSpace(req.Name), PrivateKey: strings.TrimSpace(req.PrivateKey)}
+	if r.PathValue("id") != "" {
+		id, err := pathID(r)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		k.ID = id
+	}
+	if k.Name == "" {
+		fail(w, badRequest("name is required"))
+		return
+	}
+	if req.Generate {
+		priv, _, err := gh.GenerateKey("orchestra-" + slugName(k.Name))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		k.PrivateKey = priv
+	} else if k.PrivateKey != "" {
+		k.PrivateKey += "\n"
+		if _, _, err := store.PublicKeyOf(k.PrivateKey); err != nil {
+			fail(w, badRequest("invalid private key (passphrase-protected keys are not supported): %v", err))
+			return
+		}
+	} else if k.ID == 0 {
+		fail(w, badRequest("paste a private key or generate a new one"))
+		return
+	}
+	if err := s.store.SaveSSHKey(k); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			fail(w, badRequest("a key with this name already exists"))
+			return
+		}
+		fail(w, err)
+		return
+	}
+	saved, err := s.store.GetSSHKey(k.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	ok(w, saved)
+}
+
+func (s *Server) handleDeleteSSHKey(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.store.DeleteSSHKey(id); err != nil {
+		if errors.Is(err, store.ErrKeyInUse) {
+			fail(w, badRequest("key_in_use"))
+			return
+		}
+		fail(w, err)
+		return
+	}
+	ok(w, map[string]bool{"ok": true})
+}
+
+var nonAlnum = regexp.MustCompile(`[^a-z0-9]+`)
+
+func slugName(s string) string {
+	return strings.Trim(nonAlnum.ReplaceAllString(strings.ToLower(s), "-"), "-")
 }
 
 // handleTestServer connects over SSH and runs a harmless command.
@@ -211,6 +287,10 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 	sv, err := s.store.GetServer(id)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	if sv.PrivateKey == "" {
+		errJSON(w, 400, "the server has no SSH key")
 		return
 	}
 	ctx, cancel := ctxTimeout(r, 20*time.Second)

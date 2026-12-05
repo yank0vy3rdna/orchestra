@@ -450,7 +450,7 @@ func (m *Manager) syncFiles(ctx context.Context, s *store.Session, env *sessionE
 		return err
 	}
 	// drop keys of servers detached from the project
-	_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Cmd: []string{"sh", "-c", "rm -f ~/.ssh/server_* ~/.ssh/github"}, Env: env.execEnv()})
+	_, _, _, _ = m.rt.Run(ctx, s.ContainerID, docker.ExecOpts{Cmd: []string{"sh", "-c", "rm -f ~/.ssh/server_* ~/.ssh/key_* ~/.ssh/github"}, Env: env.execEnv()})
 	if err := m.rt.WriteFiles(ctx, s.ContainerID, files); err != nil {
 		return fmt.Errorf("write config files: %w", err)
 	}

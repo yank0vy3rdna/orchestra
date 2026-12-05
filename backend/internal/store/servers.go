@@ -11,19 +11,22 @@ type Server struct {
 	Host        string `json:"host"`
 	Port        int    `json:"port"`
 	Username    string `json:"username"`
-	PrivateKey  string `json:"-"`
-	HasKey      bool   `json:"has_key"`
+	KeyID       int64  `json:"key_id"`
+	KeyName     string `json:"key_name"`
+	PrivateKey  string `json:"-"` // from the referenced SSH key
 	Description string `json:"description"`
 	CreatedAt   int64  `json:"created_at"`
 	UpdatedAt   int64  `json:"updated_at"`
 }
 
-const serverCols = `id, name, host, port, username, private_key_enc, description, created_at, updated_at`
+const serverSelect = `SELECT s.id, s.name, s.host, s.port, s.username, COALESCE(s.key_id, 0), COALESCE(k.name, ''),
+	COALESCE(k.private_key_enc, ''), s.description, s.created_at, s.updated_at
+	FROM servers s LEFT JOIN ssh_keys k ON k.id = s.key_id`
 
 func (s *Store) scanServer(r interface{ Scan(...any) error }) (*Server, error) {
 	var sv Server
 	var key string
-	err := r.Scan(&sv.ID, &sv.Name, &sv.Host, &sv.Port, &sv.Username, &key, &sv.Description, &sv.CreatedAt, &sv.UpdatedAt)
+	err := r.Scan(&sv.ID, &sv.Name, &sv.Host, &sv.Port, &sv.Username, &sv.KeyID, &sv.KeyName, &key, &sv.Description, &sv.CreatedAt, &sv.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -31,18 +34,16 @@ func (s *Store) scanServer(r interface{ Scan(...any) error }) (*Server, error) {
 		return nil, err
 	}
 	sv.PrivateKey = s.dec(key)
-	sv.HasKey = sv.PrivateKey != ""
 	return &sv, nil
 }
 
 func (s *Store) ListServers() ([]*Server, error) {
-	return s.queryServers(`SELECT ` + serverCols + ` FROM servers ORDER BY name COLLATE NOCASE`)
+	return s.queryServers(serverSelect + ` ORDER BY s.name COLLATE NOCASE`)
 }
 
 // ProjectServers returns servers attached to a project.
 func (s *Store) ProjectServers(projectID int64) ([]*Server, error) {
-	return s.queryServers(`SELECT `+prefixed("s.", serverCols)+` FROM servers s
-		JOIN project_servers ps ON ps.server_id = s.id WHERE ps.project_id = ? ORDER BY s.name`, projectID)
+	return s.queryServers(serverSelect+` JOIN project_servers ps ON ps.server_id = s.id WHERE ps.project_id = ? ORDER BY s.name`, projectID)
 }
 
 func (s *Store) queryServers(q string, args ...any) ([]*Server, error) {
@@ -63,45 +64,37 @@ func (s *Store) queryServers(q string, args ...any) ([]*Server, error) {
 }
 
 func (s *Store) GetServer(id int64) (*Server, error) {
-	return s.scanServer(s.db.QueryRow(`SELECT `+serverCols+` FROM servers WHERE id = ?`, id))
+	return s.scanServer(s.db.QueryRow(serverSelect+` WHERE s.id = ?`, id))
 }
 
-// SaveServer creates or updates a server. On update an empty PrivateKey keeps
-// the stored key.
+func nullID(id int64) any {
+	if id == 0 {
+		return nil
+	}
+	return id
+}
+
 func (s *Store) SaveServer(sv *Server) error {
 	ts := now()
 	if sv.Port == 0 {
 		sv.Port = 22
 	}
 	if sv.ID == 0 {
-		key, err := s.enc(sv.PrivateKey)
-		if err != nil {
-			return err
-		}
-		res, err := s.db.Exec(`INSERT INTO servers (name, host, port, username, private_key_enc, description, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, sv.Name, sv.Host, sv.Port, sv.Username, key, sv.Description, ts, ts)
+		res, err := s.db.Exec(`INSERT INTO servers (name, host, port, username, key_id, description, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, sv.Name, sv.Host, sv.Port, sv.Username, nullID(sv.KeyID), sv.Description, ts, ts)
 		if err != nil {
 			return err
 		}
 		sv.ID, _ = res.LastInsertId()
 		sv.CreatedAt = ts
 	} else {
-		res, err := s.db.Exec(`UPDATE servers SET name=?, host=?, port=?, username=?, description=?, updated_at=? WHERE id=?`,
-			sv.Name, sv.Host, sv.Port, sv.Username, sv.Description, ts, sv.ID)
+		res, err := s.db.Exec(`UPDATE servers SET name=?, host=?, port=?, username=?, key_id=?, description=?, updated_at=? WHERE id=?`,
+			sv.Name, sv.Host, sv.Port, sv.Username, nullID(sv.KeyID), sv.Description, ts, sv.ID)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
-		}
-		if sv.PrivateKey != "" {
-			key, err := s.enc(sv.PrivateKey)
-			if err != nil {
-				return err
-			}
-			if _, err := s.db.Exec(`UPDATE servers SET private_key_enc=? WHERE id=?`, key, sv.ID); err != nil {
-				return err
-			}
 		}
 	}
 	sv.UpdatedAt = ts
@@ -111,23 +104,4 @@ func (s *Store) SaveServer(sv *Server) error {
 func (s *Store) DeleteServer(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM servers WHERE id = ?`, id)
 	return err
-}
-
-func prefixed(p, cols string) string {
-	out := ""
-	start := 0
-	for i := 0; i <= len(cols); i++ {
-		if i == len(cols) || cols[i] == ',' {
-			col := cols[start:i]
-			for len(col) > 0 && col[0] == ' ' {
-				col = col[1:]
-			}
-			if out != "" {
-				out += ", "
-			}
-			out += p + col
-			start = i + 1
-		}
-	}
-	return out
 }
