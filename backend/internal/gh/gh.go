@@ -102,7 +102,18 @@ func TestSSH(ctx context.Context, privPEM string) (string, error) {
 	defer sess.Close()
 	var out bytes.Buffer
 	sess.Stdout, sess.Stderr = &out, &out
-	_ = sess.Run("") // GitHub always exits 1
+	// like `ssh -T git@github.com`: request a shell (an empty exec is rejected
+	// with "Invalid command"); GitHub prints the greeting and exits 1
+	if err := sess.Shell(); err != nil {
+		return "", err
+	}
+	done := make(chan struct{})
+	go func() { _ = sess.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	case <-ctx.Done():
+	}
 	m := regexp.MustCompile(`Hi ([^!]+)!`).FindStringSubmatch(out.String())
 	if m == nil {
 		return "", fmt.Errorf("unexpected response: %s", strings.TrimSpace(out.String()))
