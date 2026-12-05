@@ -223,6 +223,7 @@ func (e *sessionEnv) contextPrompt() string {
 		b.WriteString("4. Open a pull request with `gh pr create` (fill in a meaningful title and description) or, if a PR for the branch already exists, just push to update it.\n")
 		b.WriteString("5. Finish your final message with the pull request URL on its own line, e.g. `PR: https://github.com/owner/repo/pull/123`.\n")
 		b.WriteString("Questions, explanations and investigations that don't change code don't need a branch or PR.\n\n")
+		fmt.Fprintf(&b, "If the repository is still empty (no commits yet — `git rev-parse HEAD` fails), a PR is impossible: make the initial commit directly on %s, push it, and tell the user; use the branch + PR workflow for everything after that.\n\n", base)
 		b.WriteString("Git and the `gh` CLI are already authenticated (SSH key for github.com and GH_TOKEN). ")
 		b.WriteString("You can access other private GitHub repositories of the user the same way.\n\n")
 	}

@@ -272,13 +272,23 @@ func (m *Manager) doProvision(ctx context.Context, sessionID int64) error {
 	if env.Repo.Valid() {
 		m.status(sessionID, "Cloning %s…", env.Repo.FullName())
 		script := fmt.Sprintf(`set -e
-if [ -d %[1]s/.git ]; then echo "workspace already cloned"; exit 0; fi
-rm -rf %[1]s
-git clone %[2]s %[1]s 2>&1
-`, docker.Workspace, shellQuote(env.Repo.SSHURL()))
-		if env.Project.DefaultBranch != "" {
-			script += fmt.Sprintf("cd %s && git checkout %s 2>&1\n", docker.Workspace, shellQuote(env.Project.DefaultBranch))
-		}
+branch=%[3]s
+fresh=0
+if [ ! -d %[1]s/.git ]; then
+  rm -rf %[1]s
+  git clone %[2]s %[1]s 2>&1
+  fresh=1
+fi
+cd %[1]s
+if [ -n "$(git branch -r)" ]; then
+  # switch to the base branch only right after cloning; never touch the agent's work on retries
+  if [ "$fresh" = 1 ] && [ -n "$branch" ] && [ "$(git branch --show-current)" != "$branch" ]; then git checkout "$branch" 2>&1; fi
+elif ! git rev-parse -q --verify HEAD >/dev/null; then
+  # empty repository: no commits and no branches yet; make the first commit land on the base branch
+  echo "Repository is empty"
+  if [ -n "$branch" ]; then git symbolic-ref HEAD "refs/heads/$branch"; fi
+fi
+`, docker.Workspace, shellQuote(env.Repo.SSHURL()), shellQuote(env.Project.DefaultBranch))
 		if err := m.runScript(ctx, s, env, script, docker.AgentHome); err != nil {
 			return fmt.Errorf("git clone: %w", err)
 		}
