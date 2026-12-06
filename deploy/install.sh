@@ -56,6 +56,10 @@ docker network inspect orchestra-sessions >/dev/null 2>&1 || docker network crea
 say "Building and starting Orchestra"
 docker compose up -d --build orchestra caddy
 
+# builds leave gigabytes of cache behind; the VM disk is small
+docker builder prune -af >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
+
 say "Waiting for Orchestra to start"
 code=""
 for _ in $(seq 1 60); do
