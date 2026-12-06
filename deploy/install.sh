@@ -49,7 +49,9 @@ fi
 say "Building the agent image (takes a few minutes the first time)"
 docker compose --profile build build agent
 
-docker network inspect orchestra-sessions >/dev/null 2>&1 || docker network create orchestra-sessions >/dev/null
+# explicit subnet outside Docker's default pools, so docker-in-docker networks
+# inside session containers never collide with it
+docker network inspect orchestra-sessions >/dev/null 2>&1 || docker network create --subnet 10.213.0.0/16 orchestra-sessions >/dev/null
 
 say "Building and starting Orchestra"
 docker compose up -d --build orchestra caddy

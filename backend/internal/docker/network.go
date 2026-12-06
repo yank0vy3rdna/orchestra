@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
 
@@ -18,6 +20,11 @@ import (
 // (previews) and agents can reach the orchestra API.
 var SessionNetwork = "orchestra-sessions"
 
+// SessionSubnet is outside Docker's default address pools (172.17-31/16,
+// 192.168/20): docker-in-docker networks created inside session containers
+// use those pools and must not collide with the outer network.
+const SessionSubnet = "10.213.0.0/16"
+
 // EnsureNetwork creates the session network if it is missing.
 func (r *Runtime) EnsureNetwork(ctx context.Context) error {
 	if _, err := r.cli.NetworkInspect(ctx, SessionNetwork, client.NetworkInspectOptions{}); err == nil {
@@ -25,7 +32,10 @@ func (r *Runtime) EnsureNetwork(ctx context.Context) error {
 	} else if !cerrdefs.IsNotFound(err) {
 		return err
 	}
-	_, err := r.cli.NetworkCreate(ctx, SessionNetwork, client.NetworkCreateOptions{Driver: "bridge"})
+	_, err := r.cli.NetworkCreate(ctx, SessionNetwork, client.NetworkCreateOptions{
+		Driver: "bridge",
+		IPAM:   &network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix(SessionSubnet)}}},
+	})
 	if cerrdefs.IsConflict(err) {
 		return nil
 	}
