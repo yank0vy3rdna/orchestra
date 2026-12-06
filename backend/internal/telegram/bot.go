@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -555,6 +556,16 @@ func (b *Bot) TurnFinished(s *store.Session, r agent.TurnResult) {
 		chunks = []string{""}
 	}
 	chunks[0] = "<b>" + head + "</b>\n\n" + chunks[0]
+	var rows [][]InlineButton
+	for _, p := range b.mgr.Previews(s.ID) {
+		label := t.openPreview
+		if p.Name != "" {
+			label += " · " + p.Name
+		} else {
+			label += fmt.Sprintf(" · :%d", p.Port)
+		}
+		rows = append(rows, []InlineButton{{Text: label, URL: p.URL}})
+	}
 	var row []InlineButton
 	if r.PRURL != "" {
 		row = append(row, InlineButton{Text: t.openPR, URL: r.PRURL})
@@ -562,10 +573,28 @@ func (b *Bot) TurnFinished(s *store.Session, r agent.TurnResult) {
 	if u := b.webLink(s.ID); u != "" {
 		row = append(row, InlineButton{Text: t.openWeb, URL: u})
 	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	// screenshots first, so the text with the buttons ends the conversation
+	if len(r.Images) > 0 {
+		var photos []Photo
+		for _, id := range r.Images {
+			if data, err := os.ReadFile(b.mgr.ImagePath(s.ID, id)); err == nil {
+				photos = append(photos, Photo{Name: fmt.Sprintf("%d.png", id), Data: data})
+			}
+			if len(photos) == 10 {
+				break
+			}
+		}
+		if err := c.SendPhotos(ctx, chatID, s.TGThreadID, photos, ""); err != nil {
+			b.log.Warn("telegram send photos", "err", err)
+		}
+	}
 	for i, ch := range chunks {
 		o := SendOpts{ThreadID: s.TGThreadID, HTML: true}
-		if i == len(chunks)-1 && len(row) > 0 {
-			o.Keyboard = &Keyboard{InlineKeyboard: [][]InlineButton{row}}
+		if i == len(chunks)-1 && len(rows) > 0 {
+			o.Keyboard = &Keyboard{InlineKeyboard: rows}
 		}
 		if _, err := c.Send(ctx, chatID, ch, o); err != nil {
 			// fall back to plain text if Telegram rejects our HTML

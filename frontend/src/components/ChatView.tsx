@@ -27,7 +27,7 @@ import {
 import { memo, useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { formatSize } from "@/lib/api";
+import { API_BASE, formatSize } from "@/lib/api";
 import { formatDuration } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import type { SessionEvent } from "@/lib/types";
@@ -41,6 +41,8 @@ type Item =
   | { kind: "log"; key: string; lines: string[] }
   | { kind: "error"; key: string; text: string }
   | { kind: "upload"; key: string; name: string; size: number; path: string; source: string }
+  | { kind: "preview"; key: string; action: string; url: string; name: string; port: number }
+  | { kind: "images"; key: string; sessionId: number; images: { id: number; name: string }[] }
   | { kind: "turn"; key: string; result: any }
   | { kind: "init"; key: string; model: string; mcp: { name: string; status: string }[] }
   | { kind: "text"; key: string; text: string }
@@ -81,6 +83,15 @@ export function buildItems(events: SessionEvent[]): Item[] {
       case "upload":
         items.push({ kind: "upload", key, name: p.name, size: p.size, path: p.path, source: p.source });
         break;
+      case "preview":
+        items.push({ kind: "preview", key, action: p.action, url: p.url, name: p.name, port: p.port });
+        break;
+      case "image": {
+        const last = items[items.length - 1];
+        if (last?.kind === "images") last.images.push({ id: p.id, name: p.name });
+        else items.push({ kind: "images", key, sessionId: e.session_id, images: [{ id: p.id, name: p.name }] });
+        break;
+      }
       case "turn":
         if (p.state === "finished") items.push({ kind: "turn", key, result: p.result });
         break;
@@ -304,6 +315,42 @@ export function ChatItems({ events }: { events: SessionEvent[] }) {
             );
           case "log":
             return <LogBlock key={it.key} lines={it.lines} />;
+          case "preview":
+            return it.action === "published" ? (
+              <a
+                key={it.key}
+                href={it.url}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm hover:bg-emerald-500/15"
+              >
+                <Globe className="size-4 shrink-0 text-emerald-400" />
+                <span className="font-medium text-emerald-300">
+                  {t("preview.published")}
+                  {it.name && ` · ${it.name}`}
+                </span>
+                <span className="truncate font-mono text-xs text-muted">{it.url}</span>
+              </a>
+            ) : (
+              <div key={it.key} className="flex items-center gap-2 text-xs text-muted">
+                <Globe className="size-3.5" /> {t(it.action === "expired" ? "preview.expired" : "preview.stopped")} · {it.name || `:${it.port}`}
+              </div>
+            );
+          case "images":
+            return (
+              <div key={it.key} className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {it.images.map((img) => {
+                  const src = `${API_BASE}/api/sessions/${it.sessionId}/images/${img.id}`;
+                  return (
+                    <a key={img.id} href={src} target="_blank" rel="noreferrer" className="group overflow-hidden rounded-lg border border-line bg-panel">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={src} alt={img.name} loading="lazy" className="aspect-video w-full object-cover object-top transition group-hover:opacity-90" />
+                      <div className="truncate px-2 py-1 text-xs text-muted">{img.name}</div>
+                    </a>
+                  );
+                })}
+              </div>
+            );
           case "upload":
             return (
               <div key={it.key} className="flex justify-end">

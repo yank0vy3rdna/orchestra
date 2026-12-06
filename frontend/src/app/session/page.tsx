@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChatItems } from "@/components/ChatView";
 import { SessionModel } from "@/components/SessionModel";
+import { SessionPreviews } from "@/components/SessionPreviews";
 import { isWaiting, SessionStatusBadge, waitTime } from "@/components/SessionStatus";
 import { SessionTerminal } from "@/components/Terminal";
 import { Alert, Badge, Button, Input, Spinner, Textarea } from "@/components/ui";
@@ -83,6 +84,8 @@ function SessionView({ id }: { id: number }) {
   const [actionErr, setActionErr] = useState("");
   const [editingTitle, setEditingTitle] = useState(false);
   const [title, setTitle] = useState("");
+  // re-fetch previews whenever a preview event arrives
+  const previewKey = events.filter((e) => e.kind === "preview").length;
 
   const act = async (name: string, fn: () => Promise<unknown>) => {
     setBusy(name);
@@ -225,6 +228,7 @@ function SessionView({ id }: { id: number }) {
             </button>
           ))}
         </div>
+        <SessionPreviews sessionId={id} refreshKey={previewKey} />
         {actionErr && <Alert className="mt-3">{actionErr}</Alert>}
       </div>
 

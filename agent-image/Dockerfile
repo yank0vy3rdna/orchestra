@@ -39,6 +39,11 @@ RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
 # Claude Code + JS package managers
 RUN npm install -g @anthropic-ai/claude-code && corepack enable && npm cache clean --force
 
+# Playwright + Chromium for screenshots of previews (orchestra-screenshot)
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright NODE_PATH=/usr/lib/node_modules
+RUN npm install -g playwright && npx playwright install --with-deps chromium \
+    && chmod -R a+rx /ms-playwright && npm cache clean --force && rm -rf /var/lib/apt/lists/*
+
 # GitHub SSH host keys from the TLS-verified meta API
 RUN curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > /etc/ssh/ssh_known_hosts
 

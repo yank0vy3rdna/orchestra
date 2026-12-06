@@ -31,7 +31,9 @@ const (
 	KeyDefaultModel    = "default_model"
 	KeyDefaultEffort   = "default_effort"
 	KeyPublicURL       = "public_url"
-	KeyLimitedUntil    = "limited_until" // unix ms: subscription limit hit, no turns until then
+	KeyLimitedUntil    = "limited_until"     // unix ms: subscription limit hit, no turns until then
+	KeyPreviewDomain   = "preview_domain"    // previews are served at <slug>.<preview_domain>
+	KeyPreviewTTLHours = "preview_ttl_hours" // default lifetime of a preview
 	secretSuffix       = ".secret"
 	DefaultMaxRunning  = 2
 	DefaultIdleMinutes = 20

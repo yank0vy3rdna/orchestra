@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -53,8 +55,9 @@ type TurnResult struct {
 	NumTurns  int     `json:"num_turns"`
 	PRURL     string  `json:"pr_url,omitempty"`
 	Cancelled bool    `json:"cancelled,omitempty"`
-	Started   bool    `json:"-"` // Claude accepted the prompt
-	ResetsAt  int64   `json:"-"` // unix seconds, from the latest rate_limit_event
+	Images    []int64 `json:"images,omitempty"` // screenshots the agent sent
+	Started   bool    `json:"-"`                // Claude accepted the prompt
+	ResetsAt  int64   `json:"-"`                // unix seconds, from the latest rate_limit_event
 }
 
 type Manager struct {
@@ -64,6 +67,8 @@ type Manager struct {
 	image string
 	log   *slog.Logger
 
+	dataDir    string
+	agentAPI   string // orchestra API URL as seen from session containers
 	uploadsDir string
 	uploadMu   sync.Mutex
 
@@ -81,13 +86,15 @@ type turn struct {
 	cancelled bool
 }
 
-func NewManager(st *store.Store, rt *docker.Runtime, hub *Hub, image, uploadsDir string, log *slog.Logger) *Manager {
+func NewManager(st *store.Store, rt *docker.Runtime, hub *Hub, image, dataDir string, log *slog.Logger) *Manager {
 	return &Manager{
-		store: st, rt: rt, hub: hub, image: image, log: log, uploadsDir: uploadsDir,
+		store: st, rt: rt, hub: hub, image: image, log: log, dataDir: dataDir, uploadsDir: filepath.Join(dataDir, "uploads"),
 		running: map[int64]*turn{}, terminals: map[int64]int{}, sessLocks: map[int64]*sync.Mutex{}, waiting: map[int64]bool{},
 		wake: make(chan struct{}, 1),
 	}
 }
+
+func (m *Manager) SetAgentAPI(u string) { m.agentAPI = u }
 
 func (m *Manager) SetNotifier(n Notifier) {
 	m.mu.Lock()
@@ -440,6 +447,7 @@ func (m *Manager) makeRoom(ctx context.Context, exceptID int64) error {
 			continue
 		}
 		m.log.Info("stopping idle container to make room", "session", r.ID)
+		m.stopPreviewsWithContainer(r.ID)
 		m.status(r.ID, "Container stopped to free resources for another session")
 		if err := m.rt.Stop(ctx, r.ContainerID); err != nil {
 			return err
@@ -456,14 +464,15 @@ func (m *Manager) makeRoom(ctx context.Context, exceptID int64) error {
 var ErrNoCapacity = errors.New("all container slots are busy (see Settings → Limits)")
 
 func (m *Manager) reapIdle(ctx context.Context) {
+	m.expirePreviews()
 	idle := time.Duration(m.store.Limits().IdleMinutes) * time.Minute
 	running, err := m.store.SessionsWithContainer()
 	if err != nil {
 		return
 	}
 	for _, s := range running {
-		if s.Status != store.StatusReady || s.QueuedPrompts > 0 || m.terminalCount(s.ID) > 0 {
-			continue
+		if s.Status != store.StatusReady || s.QueuedPrompts > 0 || m.terminalCount(s.ID) > 0 || m.hasPreviews(s.ID) {
+			continue // a published preview keeps the container alive until it expires
 		}
 		if time.Since(time.UnixMilli(s.LastActivityAt)) < idle {
 			continue
@@ -473,6 +482,7 @@ func (m *Manager) reapIdle(ctx context.Context) {
 			m.log.Error("stop idle", "err", err)
 			continue
 		}
+		m.stopPreviewsWithContainer(s.ID)
 		m.status(s.ID, "Container stopped after %d idle minutes; it will start again with the next prompt", int(idle.Minutes()))
 		m.update(s.ID, map[string]any{"container_state": store.ContainerStopped})
 	}
@@ -531,6 +541,7 @@ func (m *Manager) StopContainer(ctx context.Context, sessionID int64) error {
 		return err
 	}
 	m.Interrupt(sessionID)
+	m.stopPreviewsWithContainer(sessionID)
 	if err := m.rt.Stop(ctx, s.ContainerID); err != nil {
 		return err
 	}
@@ -562,6 +573,7 @@ func (m *Manager) DeleteSession(ctx context.Context, sessionID int64) error {
 		return err
 	}
 	m.removeUploads(sessionID)
+	_ = os.RemoveAll(filepath.Join(m.dataDir, "images", fmt.Sprint(sessionID)))
 	return m.store.DeleteSession(sessionID)
 }
 
@@ -707,6 +719,11 @@ func (m *Manager) runTurn(ctx context.Context, t *turn, p *store.Prompt) {
 		}
 		m.emit(sid, KindError, map[string]string{"text": err.Error()})
 	}
+	if s, serr := m.store.GetSession(sid); serr == nil && s.ContainerID != "" {
+		cctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		res.Images = m.collectOutbox(cctx, s)
+		cancel()
+	}
 	status := store.PromptDone
 	if res.IsError {
 		status = store.PromptFailed
@@ -785,6 +802,11 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 	}
 	if env.Claude == "" {
 		return res, ErrNoClaudeLogin
+	}
+	// containers created before the session network existed: attach so the
+	// agent can reach the orchestra API (orchestra-preview) and previews work
+	if err := m.rt.ConnectSessionNetwork(ctx, s.ContainerID); err != nil {
+		m.log.Warn("connect session network", "session", sid, "err", err)
 	}
 	if err := m.syncFiles(ctx, s, env); err != nil {
 		return res, err

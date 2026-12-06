@@ -72,9 +72,13 @@ func (r *Runtime) CreateSession(ctx context.Context, spec SessionSpec) (string, 
 		binds = append(binds, DockerVolume(spec.SessionID)+":/var/lib/docker")
 		env = append(env, "ORCHESTRA_DIND=1")
 	}
+	if err := r.EnsureNetwork(ctx); err != nil {
+		return "", err
+	}
 	host := &container.HostConfig{
-		Binds:      binds,
-		Privileged: spec.DinD, // required for docker-in-docker
+		NetworkMode: container.NetworkMode(SessionNetwork),
+		Binds:       binds,
+		Privileged:  spec.DinD, // required for docker-in-docker
 		Resources: container.Resources{
 			Memory:   int64(spec.MemoryMB) * 1024 * 1024,
 			NanoCPUs: int64(spec.CPUs * 1e9),

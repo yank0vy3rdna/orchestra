@@ -9,9 +9,12 @@ services:
     restart: unless-stopped
     environment:
       ORCHESTRA_AGENT_IMAGE: orchestra-agent:latest
+      ORCHESTRA_SESSION_NETWORK: orchestra-sessions
+      ORCHESTRA_AGENT_API_URL: http://orchestra:8080
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - orchestra-data:/data
+    networks: [default, sessions]
     expose:
       - "8080"
 
@@ -35,6 +38,14 @@ services:
     build: ../agent-image
     image: orchestra-agent:latest
     profiles: ["build"]
+
+networks:
+  # shared with session containers: orchestra proxies previews into them,
+  # agents call the orchestra API as http://orchestra:8080
+  # (created by install.sh: docker network create orchestra-sessions)
+  sessions:
+    name: orchestra-sessions
+    external: true
 
 volumes:
   orchestra-data:

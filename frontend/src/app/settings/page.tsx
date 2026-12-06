@@ -90,6 +90,8 @@ function General({ settings, onSaved }: { settings: Settings; onSaved: () => voi
     default_model: settings.default_model,
     default_effort: settings.default_effort ?? "",
     public_url: settings.public_url,
+    preview_domain: settings.preview_domain ?? "",
+    preview_ttl_hours: settings.preview_ttl_hours ?? 24,
     limits: settings.limits,
   });
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -153,6 +155,17 @@ function General({ settings, onSaved }: { settings: Settings; onSaved: () => voi
             onChange={(v) => setF({ ...f, default_model: v.model, default_effort: v.effort })}
             hint={t("model.hintGlobal")}
           />
+        </div>
+      </Card>
+      <Card>
+        <CardHeader title={t("preview.title")} />
+        <div className="grid gap-4 p-5 sm:grid-cols-2">
+          <Field label={t("preview.domain")} hint={t("preview.domainHint", { domain: f.preview_domain || "example.com" })}>
+            <Input value={f.preview_domain} onChange={(e) => setF({ ...f, preview_domain: e.target.value })} className="font-mono" />
+          </Field>
+          <Field label={t("preview.ttl")} hint={t("preview.ttlHint")}>
+            <Input type="number" min={1} max={168} value={f.preview_ttl_hours} onChange={(e) => setF({ ...f, preview_ttl_hours: Number(e.target.value) })} />
+          </Field>
         </div>
       </Card>
       <Card>

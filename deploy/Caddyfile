@@ -1,6 +1,23 @@
 # ORCHESTRA_DOMAIN is a domain name (automatic HTTPS via Let's Encrypt)
 # or ":80" to serve plain HTTP on the server IP.
+{
+	on_demand_tls {
+		# certificates for preview subdomains are issued only for active previews
+		ask http://orchestra:8080/internal/tls-ask
+	}
+}
+
 {$ORCHESTRA_DOMAIN} {
 	encode zstd gzip
 	reverse_proxy orchestra:8080
+}
+
+# App previews: <slug>.<domain> (needs a wildcard DNS record *.<domain>)
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy orchestra:8080 {
+		flush_interval -1
+	}
 }

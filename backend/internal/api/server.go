@@ -132,6 +132,16 @@ func (s *Server) Handler() http.Handler {
 	a("GET /api/sessions/{id}/ws", s.handleSessionWS)
 	a("GET /api/sessions/{id}/terminal", s.handleTerminalWS)
 	a("GET /api/ws", s.handleGlobalWS)
+	a("GET /api/sessions/{id}/previews", s.handleListPreviews)
+	a("DELETE /api/sessions/{id}/previews/{pid}", s.handleStopPreview)
+	a("POST /api/sessions/{id}/previews/{pid}/extend", s.handleExtendPreview)
+	a("GET /api/sessions/{id}/images/{iid}", s.handleImage)
+
+	// called from inside session containers with the per-session agent token
+	mux.Handle("POST /api/agent/previews", s.agentAuth(s.handleAgentPublish))
+	mux.Handle("GET /api/agent/previews", s.agentAuth(s.handleAgentListPreviews))
+	mux.Handle("DELETE /api/agent/previews/{port}", s.agentAuth(s.handleAgentStopPreview))
+	mux.HandleFunc("GET /internal/tls-ask", s.handleTLSAsk)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { errJSON(w, 404, "not found") })
 	if s.static != nil {
@@ -142,6 +152,11 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) withCommon(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// <slug>.<preview domain> is a published app, not the orchestra UI
+		if slug, ok := s.previewSlug(r); ok {
+			s.servePreview(w, r, slug)
+			return
+		}
 		if s.cfg.DevMode {
 			if o := r.Header.Get("Origin"); o != "" {
 				w.Header().Set("Access-Control-Allow-Origin", o)

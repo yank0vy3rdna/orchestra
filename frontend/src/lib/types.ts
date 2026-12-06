@@ -28,6 +28,8 @@ export type Settings = {
   default_model: string;
   default_effort: string;
   public_url: string;
+  preview_domain: string;
+  preview_ttl_hours: number;
   limits: Limits;
   claude_ok: boolean;
   github_login: string;
@@ -114,7 +116,7 @@ export type Session = {
 export type SessionEvent = {
   id: number;
   session_id: number;
-  kind: "prompt" | "claude" | "status" | "error" | "turn" | "upload";
+  kind: "prompt" | "claude" | "status" | "error" | "turn" | "upload" | "preview" | "image";
   payload: any; // eslint-disable-line @typescript-eslint/no-explicit-any
   created_at: number;
 };
@@ -138,3 +140,13 @@ export type ClaudeLoginState = {
 };
 
 export type RepoInfo = { full_name: string; default_branch: string; private: boolean; description: string };
+
+export type Preview = {
+  id: number;
+  session_id: number;
+  port: number;
+  name: string;
+  slug: string;
+  url: string;
+  expires_at: number;
+};

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -284,4 +286,64 @@ func (c *Client) Download(ctx context.Context, fileID string) (io.ReadCloser, er
 		return nil, fmt.Errorf("telegram file download: %s", resp.Status)
 	}
 	return resp.Body, nil
+}
+
+// Photo is an image to upload.
+type Photo struct {
+	Name string
+	Data []byte
+}
+
+// SendPhotos uploads 1–10 photos (as one album when several).
+func (c *Client) SendPhotos(ctx context.Context, chatID, threadID int64, photos []Photo, caption string) error {
+	if len(photos) == 0 {
+		return nil
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	if threadID > 0 {
+		_ = mw.WriteField("message_thread_id", strconv.FormatInt(threadID, 10))
+	}
+	method := "sendPhoto"
+	if len(photos) == 1 {
+		if caption != "" {
+			_ = mw.WriteField("caption", caption)
+		}
+		fw, _ := mw.CreateFormFile("photo", photos[0].Name)
+		_, _ = fw.Write(photos[0].Data)
+	} else {
+		method = "sendMediaGroup"
+		media := make([]map[string]string, len(photos))
+		for i, p := range photos {
+			key := fmt.Sprintf("p%d", i)
+			media[i] = map[string]string{"type": "photo", "media": "attach://" + key}
+			if i == 0 && caption != "" {
+				media[i]["caption"] = caption
+			}
+			fw, _ := mw.CreateFormFile(key, p.Name)
+			_, _ = fw.Write(p.Data)
+		}
+		mj, _ := json.Marshal(media)
+		_ = mw.WriteField("media", string(mj))
+	}
+	mw.Close()
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.telegram.org/bot"+c.token+"/"+method, &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var r apiResp
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return err
+	}
+	if !r.OK {
+		return &APIError{Code: r.ErrorCode, Description: r.Description}
+	}
+	return nil
 }

@@ -34,6 +34,10 @@ type sessionEnv struct {
 	Email   string
 	Model   string
 	Effort  string
+
+	AgentToken    string
+	AgentAPI      string
+	PreviewDomain string
 }
 
 func (m *Manager) loadEnv(s *store.Session) (*sessionEnv, error) {
@@ -58,6 +62,9 @@ func (m *Manager) loadEnv(s *store.Session) (*sessionEnv, error) {
 		Author:  m.store.Get(store.KeyGitAuthorName),
 		Email:   m.store.Get(store.KeyGitAuthorEmail),
 	}
+	e.AgentToken, _ = m.store.AgentToken(s.ID)
+	e.AgentAPI = m.agentAPI
+	e.PreviewDomain = m.PreviewDomain()
 	// session overrides project, project overrides the global default
 	e.Model = firstNonEmpty(s.Model, p.Model, m.store.Get(store.KeyDefaultModel))
 	e.Effort = firstNonEmpty(s.Effort, p.Effort, m.store.Get(store.KeyDefaultEffort))
@@ -94,6 +101,9 @@ func (e *sessionEnv) execEnv() []string {
 	}
 	if e.Project.DockerEnabled {
 		env = append(env, "DOCKER_HOST=unix:///var/run/docker.sock")
+	}
+	if e.AgentToken != "" {
+		env = append(env, "ORCHESTRA_URL="+e.AgentAPI, "ORCHESTRA_TOKEN="+e.AgentToken, "NODE_PATH=/usr/lib/node_modules")
 	}
 	return env
 }
@@ -153,6 +163,10 @@ func (e *sessionEnv) files() ([]docker.File, error) {
 	}
 	files = append(files, docker.File{Path: mcpFile, Content: mcpJSON, Mode: 0o600})
 	files = append(files, docker.File{Path: contextFile, Content: []byte(e.contextPrompt())})
+	files = append(files,
+		docker.File{Path: home + "/.local/bin/orchestra-preview", Content: []byte(previewScript), Mode: 0o755},
+		docker.File{Path: home + "/.local/bin/orchestra-screenshot", Content: []byte(screenshotScript), Mode: 0o755},
+	)
 	return files, nil
 }
 
@@ -233,6 +247,15 @@ func (e *sessionEnv) contextPrompt() string {
 
 	b.WriteString("## Finishing a turn\n")
 	b.WriteString("Your final message is forwarded to the user (possibly to Telegram), so end every turn with a concise summary: what you did, the result, anything that needs the user's attention, and the PR link if there is one.\n\n")
+
+	if e.PreviewDomain != "" {
+		b.WriteString("## Showing results: previews and screenshots\n")
+		b.WriteString("The user wants to see web apps you build without cloning the repo. Whenever your work produces something viewable (a web app, site, API docs, a dashboard), before finishing the turn:\n")
+		b.WriteString("1. Start it in the background so it keeps running after your turn ends (e.g. `docker compose up -d`, or `nohup npm run dev -- --host 0.0.0.0 > /tmp/app.log 2>&1 &`). It must listen on 0.0.0.0:<port> of this container; with docker compose publish the port (\"3000:3000\").\n")
+		b.WriteString("2. Run `orchestra-preview publish <port> --name <short name>`. It verifies the port and prints a temporary public HTTPS URL (it lives 24h by default and dies with the session). Requests reach the app with `Host: localhost:<port>`, so dev servers need no allowed-hosts tweaks; the app should use relative URLs or the browser's origin rather than hardcoded localhost URLs.\n")
+		b.WriteString("3. Take screenshots of the key screens with `orchestra-screenshot http://localhost:<port>/<path> <name>` (add `--full` for the full page, `--mobile` for a phone viewport). They are sent to the user together with your final message.\n")
+		b.WriteString("4. Put the preview URL in your final summary, e.g. `Preview: https://…`.\n\n")
+	}
 
 	if len(e.Servers) > 0 {
 		b.WriteString("## Servers you can access over SSH\n")

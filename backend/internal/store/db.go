@@ -165,6 +165,26 @@ var migrations = []string{
 	ALTER TABLE sessions ADD COLUMN wait_until INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE sessions ADD COLUMN wait_reason TEXT NOT NULL DEFAULT '';
 	UPDATE prompts SET started = 1 WHERE status = 'running';`,
+	// 6: public previews of apps running in sessions, images sent by agents
+	`CREATE TABLE previews (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		port       INTEGER NOT NULL,
+		name       TEXT NOT NULL DEFAULT '',
+		slug       TEXT NOT NULL UNIQUE,
+		active     INTEGER NOT NULL DEFAULT 1,
+		created_at INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL,
+		UNIQUE (session_id, port)
+	);
+	CREATE TABLE images (
+		id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		name       TEXT NOT NULL,
+		size       INTEGER NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	ALTER TABLE sessions ADD COLUMN agent_token TEXT NOT NULL DEFAULT '';`,
 }
 
 func (s *Store) migrate() error {

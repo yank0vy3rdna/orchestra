@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -173,6 +174,8 @@ func (s *Server) settingsView() map[string]any {
 		"default_model":     s.store.Get(store.KeyDefaultModel),
 		"default_effort":    s.store.Get(store.KeyDefaultEffort),
 		"public_url":        s.store.Get(store.KeyPublicURL),
+		"preview_domain":    s.mgr.PreviewDomain(),
+		"preview_ttl_hours": s.store.GetInt(store.KeyPreviewTTLHours, 24),
 		"limits":            s.store.Limits(),
 		"claude_ok":         s.store.Has(store.KeyClaudeToken),
 		"github_login":      s.store.Get(store.KeyGitHubLogin),
@@ -186,13 +189,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) { ok(
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Locale         *string       `json:"locale"`
-		GitAuthorName  *string       `json:"git_author_name"`
-		GitAuthorEmail *string       `json:"git_author_email"`
-		DefaultModel   *string       `json:"default_model"`
-		DefaultEffort  *string       `json:"default_effort"`
-		PublicURL      *string       `json:"public_url"`
-		Limits         *store.Limits `json:"limits"`
+		Locale          *string       `json:"locale"`
+		GitAuthorName   *string       `json:"git_author_name"`
+		GitAuthorEmail  *string       `json:"git_author_email"`
+		DefaultModel    *string       `json:"default_model"`
+		DefaultEffort   *string       `json:"default_effort"`
+		PublicURL       *string       `json:"public_url"`
+		PreviewDomain   *string       `json:"preview_domain"`
+		PreviewTTLHours *int          `json:"preview_ttl_hours"`
+		Limits          *store.Limits `json:"limits"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		fail(w, err)
@@ -219,6 +224,17 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if req.PublicURL != nil {
 		v := strings.TrimRight(strings.TrimSpace(*req.PublicURL), "/")
 		set(store.KeyPublicURL, &v)
+	}
+	if req.PreviewDomain != nil {
+		v := strings.ToLower(strings.Trim(strings.TrimSpace(*req.PreviewDomain), "."))
+		set(store.KeyPreviewDomain, &v)
+	}
+	if req.PreviewTTLHours != nil {
+		if *req.PreviewTTLHours < 1 || *req.PreviewTTLHours > 168 {
+			fail(w, badRequest("preview lifetime must be 1–168 hours"))
+			return
+		}
+		_ = s.store.Set(store.KeyPreviewTTLHours, strconv.Itoa(*req.PreviewTTLHours))
 	}
 	if req.Limits != nil {
 		l := *req.Limits
