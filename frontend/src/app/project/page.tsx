@@ -16,7 +16,7 @@ export default function ProjectPage() {
   const { data: project, error } = useLoad<Project>(id ? `/api/projects/${id}` : null);
   const { data: servers } = useLoad<Server[]>("/api/servers");
   const { data: mcp } = useLoad<MCPServer[]>("/api/mcp");
-  const { sessions } = useLiveSessions(id);
+  const { sessions } = useLiveSessions(id, id !== undefined);
   const [open, setOpen] = useState(false);
 
   if (error) return <div className="p-6"><Alert>{error}</Alert></div>;
