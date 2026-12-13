@@ -9,29 +9,37 @@ export function useLoad<T>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const latest = useRef<string | null>(null);
+  latest.current = path;
   const reload = useCallback(async () => {
     if (!path) return;
     try {
-      setData(await api<T>(path));
+      const res = await api<T>(path);
+      if (latest.current !== path) return; // stale response for another path
+      setData(res);
       setError(null);
     } catch (e) {
+      if (latest.current !== path) return;
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (latest.current === path) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, ...deps]);
   useEffect(() => {
+    setData(null);
+    setLoading(true);
     reload();
   }, [reload]);
   return { data, setData, error, loading, reload };
 }
 
 /** Session list kept live via the global websocket. */
-export function useLiveSessions(projectId?: number) {
-  const path = projectId ? `/api/sessions?project_id=${projectId}` : "/api/sessions";
+export function useLiveSessions(projectId?: number, enabled = true) {
+  const path = !enabled ? null : projectId ? `/api/sessions?project_id=${projectId}` : "/api/sessions";
   const { data, setData, reload, loading } = useLoad<Session[]>(path, [projectId]);
   useEffect(() => {
+    if (!enabled) return;
     let ws: WebSocket | null = null;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -60,7 +68,7 @@ export function useLiveSessions(projectId?: number) {
       clearTimeout(timer);
       ws?.close();
     };
-  }, [projectId, setData, reload]);
+  }, [projectId, enabled, setData, reload]);
   return { sessions: data, setSessions: setData, loading, reload };
 }
 
