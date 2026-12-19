@@ -31,6 +31,9 @@ export function ProjectForm({ project, onSaved, onCancel, compact }: { project?:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [picker, setPicker] = useState(false);
+  // how the GitHub repository is chosen; only for new projects
+  const [repoMode, setRepoMode] = useState<"none" | "existing" | "new">(project ? "existing" : "none");
+  const [repoPrivate, setRepoPrivate] = useState(true);
   const [globalModel, setGlobalModel] = useState({ model: "", effort: "" });
 
   useEffect(() => {
@@ -52,7 +55,14 @@ export function ProjectForm({ project, onSaved, onCancel, compact }: { project?:
     try {
       const saved = project
         ? await api<Project>(`/api/projects/${project.id}`, { method: "PUT", body: form })
-        : await api<Project>("/api/projects", { body: form });
+        : await api<Project>("/api/projects", {
+            body: {
+              ...form,
+              repo_url: repoMode === "none" ? "" : form.repo_url,
+              create_repo: repoMode === "new",
+              repo_private: repoPrivate,
+            },
+          });
       onSaved(saved);
     } catch (err) {
       setError(errorMessage(err));
@@ -67,13 +77,38 @@ export function ProjectForm({ project, onSaved, onCancel, compact }: { project?:
         <Field label={t("common.name")}>
           <Input value={form.name} onChange={(e) => set("name", e.target.value)} required autoFocus />
         </Field>
-        <Field label={t("projects.repo")} hint={t("projects.repoHint")}>
-          <div className="flex gap-2">
-            <Input value={form.repo_url} onChange={(e) => set("repo_url", e.target.value)} placeholder="owner/repo" className="font-mono" />
-            <Button type="button" onClick={() => setPicker(true)} title={t("projects.pickRepo")}>
-              <FolderGit2 className="size-4" />
-            </Button>
-          </div>
+        <Field label={t("projects.repo")} hint={repoMode === "none" ? t("projects.repoNoneHint") : repoMode === "new" ? t("projects.repoNewHint") : t("projects.repoHint")}>
+          {!project && (
+            <div className="mb-2 flex gap-1.5">
+              {(["none", "existing", "new"] as const).map((m) => (
+                <Button key={m} type="button" variant={repoMode === m ? "primary" : undefined} onClick={() => setRepoMode(m)}>
+                  {t(`projects.repoMode.${m}`)}
+                </Button>
+              ))}
+            </div>
+          )}
+          {repoMode !== "none" && (
+            <div className="flex gap-2">
+              <Input
+                value={form.repo_url}
+                onChange={(e) => set("repo_url", e.target.value)}
+                placeholder={repoMode === "new" ? "name" : "owner/repo"}
+                className="font-mono"
+              />
+              {repoMode === "existing" && (
+                <Button type="button" onClick={() => setPicker(true)} title={t("projects.pickRepo")}>
+                  <FolderGit2 className="size-4" />
+                </Button>
+              )}
+            </div>
+          )}
+          {repoMode === "new" && (
+            <div className="mt-2">
+              <Checkbox checked={repoPrivate} onChange={setRepoPrivate}>
+                {t("projects.repoPrivate")}
+              </Checkbox>
+            </div>
+          )}
         </Field>
       </div>
       <Field label={t("common.description")}>

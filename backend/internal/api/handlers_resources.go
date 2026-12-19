@@ -46,11 +46,18 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveProject(w http.ResponseWriter, r *http.Request) {
-	var p store.Project
-	if err := readJSON(r, &p); err != nil {
+	var req struct {
+		store.Project
+		// CreateRepo makes a brand-new GitHub repository named repo_url
+		// ("name" or "owner/name"); only honoured when creating a project.
+		CreateRepo  bool `json:"create_repo"`
+		RepoPrivate bool `json:"repo_private"`
+	}
+	if err := readJSON(r, &req); err != nil {
 		fail(w, err)
 		return
 	}
+	p := req.Project
 	p.ID = 0
 	if r.PathValue("id") != "" {
 		id, err := pathID(r)
@@ -66,6 +73,29 @@ func (s *Server) handleSaveProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.RepoURL = strings.TrimSpace(p.RepoURL)
+	if req.CreateRepo && r.PathValue("id") == "" {
+		if p.RepoURL == "" {
+			fail(w, badRequest("repository name is required"))
+			return
+		}
+		owner, name := "", p.RepoURL
+		if i := strings.Index(name, "/"); i >= 0 {
+			owner, name = name[:i], name[i+1:]
+		}
+		if !s.store.Has(store.KeyGitHubToken) {
+			fail(w, badRequest("GitHub token is not configured"))
+			return
+		}
+		ctx, cancel := ctxTimeout(r, 20*time.Second)
+		info, err := gh.CreateRepo(ctx, s.store.Get(store.KeyGitHubToken), owner, name, p.Description, req.RepoPrivate)
+		cancel()
+		if err != nil {
+			fail(w, badRequest("create repository: %v", err))
+			return
+		}
+		p.RepoURL = info.FullName
+		p.DefaultBranch = info.DefaultBranch
+	}
 	if p.RepoURL != "" {
 		repo, err := gh.ParseRepo(p.RepoURL)
 		if err != nil {
