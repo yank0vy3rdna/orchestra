@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"regexp"
@@ -165,13 +166,46 @@ func ListRepos(ctx context.Context, token string) ([]RepoInfo, error) {
 	return out, err
 }
 
+// CreateRepo creates a new repository for the authenticated user, or inside
+// the organisation when owner differs from the token's login.
+func CreateRepo(ctx context.Context, token, owner, name, description string, private bool) (*RepoInfo, error) {
+	path := "/user/repos"
+	if owner != "" {
+		u, err := TestToken(ctx, token)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(u.Login, owner) {
+			path = "/orgs/" + owner + "/repos"
+		}
+	}
+	var info RepoInfo
+	err := apiBody(ctx, token, "POST", path, map[string]any{"name": name, "description": description, "private": private}, &info)
+	return &info, err
+}
+
 func api(ctx context.Context, token, method, path string, out any) error {
+	return apiBody(ctx, token, method, path, nil, out)
+}
+
+func apiBody(ctx context.Context, token, method, path string, body, out any) error {
 	if token == "" {
 		return errors.New("GitHub token is not configured")
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "https://api.github.com"+path, nil)
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "https://api.github.com"+path, rd)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
