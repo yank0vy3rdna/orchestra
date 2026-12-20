@@ -222,6 +222,11 @@ const en = {
   "mcp.value": "Value",
   "mcp.presets": "Presets",
   "mcp.secretsHint": "Values are stored encrypted. Masked values stay unchanged.",
+  "mcp.test": "Test",
+  "mcp.testing": "Testing… a stdio server starts in a temporary container; the first start can take a minute while dependencies install.",
+  "mcp.testOk": "Works",
+  "mcp.testFail": "Failed",
+  "mcp.testTools": "{n} tools",
 
   "settings.title": "Settings",
   "settings.general": "General",
@@ -557,6 +562,11 @@ const ru: Dict = {
   "mcp.value": "Значение",
   "mcp.presets": "Шаблоны",
   "mcp.secretsHint": "Значения хранятся зашифрованными. Скрытые значения не изменятся.",
+  "mcp.test": "Проверить",
+  "mcp.testing": "Проверка… stdio-сервер запускается во временном контейнере; первый запуск может занять минуту, пока ставятся зависимости.",
+  "mcp.testOk": "Работает",
+  "mcp.testFail": "Не работает",
+  "mcp.testTools": "Инструментов: {n}",
 
   "settings.title": "Настройки",
   "settings.general": "Общие",

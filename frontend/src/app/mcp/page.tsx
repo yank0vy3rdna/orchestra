@@ -8,6 +8,17 @@ import { useLoad } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import type { MCPServer } from "@/lib/types";
 
+type MCPTestResult = {
+  ok: boolean;
+  error?: string;
+  server_name?: string;
+  version?: string;
+  tool_count: number;
+  tools: string[];
+  stderr?: string;
+  duration_ms: number;
+};
+
 type Draft = Omit<MCPServer, "id">;
 
 const blank: Draft = { name: "", transport: "stdio", command: "npx", args: [], env: {}, url: "", headers: {}, global: false, enabled: true, description: "" };
@@ -132,6 +143,21 @@ function MCPForm({ initial, onSaved }: { initial?: MCPServer; onSaved: () => voi
   const [formKey, setFormKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [test, setTest] = useState<MCPTestResult | null>(null);
+
+  const runTest = async () => {
+    setTesting(true);
+    setTest(null);
+    try {
+      const args = argsText.split("\n").map((s) => s.trim()).filter(Boolean);
+      setTest(await api<MCPTestResult>("/api/mcp/test", { body: { ...f, id: initial?.id ?? 0, args } }));
+    } catch (err) {
+      setTest({ ok: false, error: errorMessage(err), tool_count: 0, tools: [], duration_ms: 0 });
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -217,9 +243,35 @@ function MCPForm({ initial, onSaved }: { initial?: MCPServer; onSaved: () => voi
         <Toggle checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label={t("mcp.enabled")} />
       </div>
       {error && <Alert>{error}</Alert>}
-      <Button variant="primary" type="submit" loading={busy}>
-        {t("common.save")}
-      </Button>
+      {testing && <p className="text-xs text-muted">{t("mcp.testing")}</p>}
+      {test && (
+        <div className={`rounded-lg border p-3 text-sm ${test.ok ? "border-green-500/40 bg-green-500/10" : "border-red-500/40 bg-red-500/10"}`}>
+          {test.ok ? (
+            <>
+              <div className="font-medium">
+                {t("mcp.testOk")}
+                {test.server_name && <> — {test.server_name}{test.version && ` ${test.version}`}</>}
+                <span className="ml-2 text-xs font-normal text-muted">{(test.duration_ms / 1000).toFixed(1)}s</span>
+              </div>
+              {f.transport !== "sse" && <div className="mt-1 text-xs text-muted">{t("mcp.testTools", { n: test.tool_count })}{test.tools.length > 0 && `: ${test.tools.join(", ")}${test.tool_count > test.tools.length ? ", …" : ""}`}</div>}
+            </>
+          ) : (
+            <>
+              <div className="font-medium">{t("mcp.testFail")}</div>
+              <div className="mt-1 break-words text-xs">{test.error}</div>
+            </>
+          )}
+          {test.stderr && <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-black/30 p-2 font-mono text-[11px] text-muted">{test.stderr}</pre>}
+        </div>
+      )}
+      <div className="flex gap-2">
+        <Button variant="primary" type="submit" loading={busy}>
+          {t("common.save")}
+        </Button>
+        <Button type="button" onClick={runTest} loading={testing}>
+          {t("mcp.test")}
+        </Button>
+      </div>
     </form>
   );
 }
