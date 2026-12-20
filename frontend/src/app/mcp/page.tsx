@@ -113,7 +113,7 @@ export default function MCPPage() {
 
 function KVEditor({ value, onChange }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
   const { t } = useI18n();
-  const [rows, setRows] = useState<[string, string][]>(Object.entries(value));
+  const [rows, setRows] = useState<[string, string][]>(Object.entries(value ?? {}));
   const update = (r: [string, string][]) => {
     setRows(r);
     onChange(Object.fromEntries(r.filter(([k]) => k.trim())));
@@ -138,7 +138,7 @@ function KVEditor({ value, onChange }: { value: Record<string, string>; onChange
 
 function MCPForm({ initial, onSaved }: { initial?: MCPServer; onSaved: () => void }) {
   const { t } = useI18n();
-  const [f, setF] = useState<Draft>(initial ? { ...initial } : blank);
+  const [f, setF] = useState<Draft>(initial ? { ...blank, ...initial, args: initial.args ?? [], env: initial.env ?? {}, headers: initial.headers ?? {} } : blank);
   const [argsText, setArgsText] = useState((initial?.args ?? []).join("\n"));
   const [formKey, setFormKey] = useState(0);
   const [busy, setBusy] = useState(false);
