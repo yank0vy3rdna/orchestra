@@ -12,9 +12,9 @@ type MCPServer struct {
 	Transport   string            `json:"transport"` // stdio | http | sse
 	Command     string            `json:"command"`
 	Args        []string          `json:"args"`
-	Env         map[string]string `json:"env,omitempty"` // secret: never returned by API
+	Env         map[string]string `json:"env"` // secret: never returned by API
 	URL         string            `json:"url"`
-	Headers     map[string]string `json:"headers,omitempty"` // secret: never returned by API
+	Headers     map[string]string `json:"headers"` // secret: never returned by API
 	Global      bool              `json:"global"`
 	Enabled     bool              `json:"enabled"`
 	Description string            `json:"description"`
