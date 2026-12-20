@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yank0vy3rdna/orchestra/internal/gh"
+	"github.com/yank0vy3rdna/orchestra/internal/mcptest"
 	"github.com/yank0vy3rdna/orchestra/internal/store"
 	"golang.org/x/crypto/ssh"
 )
@@ -471,6 +472,54 @@ func (s *Server) handleSaveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	m.Env, m.Headers = maskMap(m.Env), maskMap(m.Headers)
 	ok(w, m)
+}
+
+// handleTestMCP checks an MCP configuration (possibly unsaved) by doing the
+// MCP handshake. Masked secrets are resolved from the saved server by id.
+func (s *Server) handleTestMCP(w http.ResponseWriter, r *http.Request) {
+	var m store.MCPServer
+	if err := readJSON(r, &m); err != nil {
+		fail(w, err)
+		return
+	}
+	var oldEnv, oldHdr map[string]string
+	if m.ID > 0 {
+		if old, err := s.store.GetMCP(m.ID); err == nil {
+			oldEnv, oldHdr = old.Env, old.Headers
+		}
+	}
+	unmask := func(in, old map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range in {
+			if k = strings.TrimSpace(k); k == "" {
+				continue
+			}
+			if v == secretMask {
+				v = old[k]
+			}
+			out[k] = v
+		}
+		return out
+	}
+	m.Env, m.Headers = unmask(m.Env, oldEnv), unmask(m.Headers, oldHdr)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	switch m.Transport {
+	case "stdio":
+		if strings.TrimSpace(m.Command) == "" {
+			fail(w, badRequest("command is required for stdio servers"))
+			return
+		}
+		ok(w, mcptest.RunStdio(ctx, s.mgr.Runtime(), s.mgr.Image(), &m))
+	case "http", "sse":
+		if !strings.HasPrefix(m.URL, "http://") && !strings.HasPrefix(m.URL, "https://") {
+			fail(w, badRequest("a valid URL is required"))
+			return
+		}
+		ok(w, mcptest.RunHTTP(ctx, &m))
+	default:
+		fail(w, badRequest("transport must be stdio, http or sse"))
+	}
 }
 
 func (s *Server) handleDeleteMCP(w http.ResponseWriter, r *http.Request) {
