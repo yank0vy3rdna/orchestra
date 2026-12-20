@@ -17,6 +17,18 @@ const PRESETS: { label: string; draft: Partial<Draft> }[] = [
   { label: "Playwright (browser)", draft: { name: "playwright", transport: "stdio", command: "npx", args: ["-y", "@playwright/mcp@latest", "--headless", "--isolated"], description: "Headless browser automation" } },
   { label: "Sentry", draft: { name: "sentry", transport: "http", url: "https://mcp.sentry.dev/mcp", headers: { Authorization: "Bearer " }, description: "Errors and issues from Sentry" } },
   { label: "PostgreSQL", draft: { name: "postgres", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-postgres", "postgresql://user:pass@host:5432/db"], description: "Read-only access to a Postgres database" } },
+  {
+    label: "Yandex Ads (Direct, Metrika)",
+    draft: {
+      name: "yandex-ads",
+      transport: "stdio",
+      command: "bash",
+      // installs itself into the session's home volume on first start (~30s), then reuses it
+      args: ["-c", "D=\"$HOME/.mcp/yandex-ads-mcp\"; if [ ! -x \"$D/venv/bin/python\" ]; then rm -rf \"$D\"; mkdir -p \"$HOME/.mcp\" && git clone -q --depth 1 https://github.com/Yurich-ru/yandex-ads-mcp.git \"$D\" >&2 && python3 -m venv \"$D/venv\" >&2 && \"$D/venv/bin/pip\" install -q -r \"$D/requirements.txt\" >&2 || { rm -rf \"$D\"; exit 1; }; fi; exec \"$D/venv/bin/python\" \"$D/server.py\""],
+      env: { YD_OAUTH_TOKEN: "", YD_READONLY: "true" },
+      description: "Yandex Direct, Metrika, Audiences, Wordstat (github.com/Yurich-ru/yandex-ads-mcp). Set YD_READONLY=false to allow changes.",
+    },
+  },
 ];
 
 export default function MCPPage() {
