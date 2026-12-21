@@ -15,7 +15,38 @@ var (
 	linkRe     = regexp.MustCompile(`\[([^\]\n]+)\]\((https?://[^)\s]+)\)`)
 	headerRe   = regexp.MustCompile(`^#{1,6}\s+(.*)$`)
 	bulletRe   = regexp.MustCompile(`^(\s*)[-*]\s+`)
+	strikeRe   = regexp.MustCompile(`~~([^~\n]+)~~`)
+	boldUnder  = regexp.MustCompile(`(^|[^\w])__([^_\n]+)__([^\w]|$)`)
+	hrRe       = regexp.MustCompile(`^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$`)
+	quoteRe    = regexp.MustCompile(`^\s{0,3}>\s?(.*)$`)
 )
+
+const longLine = 2500 // single lines longer than this are split before conversion
+
+// splitLong cuts a very long line into pieces on rune boundaries, preferring spaces.
+func splitLong(line string) []string {
+	if len(line) <= longLine {
+		return []string{line}
+	}
+	var out []string
+	r := []rune(line)
+	for len(string(r)) > longLine {
+		n := longLine / 4 // runes; shrink-safe lower bound, grow while it fits
+		for n < len(r) && len(string(r[:n+1])) <= longLine {
+			n++
+		}
+		cut := n
+		for i := n; i > n-200 && i > 0; i-- {
+			if r[i-1] == ' ' {
+				cut = i
+				break
+			}
+		}
+		out = append(out, string(r[:cut]))
+		r = r[cut:]
+	}
+	return append(out, string(r))
+}
 
 // MarkdownChunks converts Claude's markdown into Telegram-HTML chunks, each
 // small enough for one message. Code fences are closed and reopened across
@@ -40,32 +71,78 @@ func MarkdownChunks(md string) []string {
 		}
 	}
 
-	for _, line := range lines {
-		var out string
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
-			if !inCode {
-				inCode = true
-				codeLang = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "```"))
-				out = openPre(codeLang)
-			} else {
-				inCode = false
-				out = "</code></pre>\n"
-			}
-		} else if inCode {
-			out = html.EscapeString(line) + "\n"
-		} else {
-			out = inlineMD(line) + "\n"
-		}
-		// hard-split very long single lines
-		for len(out) > maxChunk {
-			cur.WriteString(out[:maxChunk])
-			out = out[maxChunk:]
-			flush()
-		}
+	emit := func(out string) {
 		if cur.Len()+len(out) > maxChunk {
 			flush()
 		}
 		cur.WriteString(out)
+	}
+
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			if !inCode {
+				inCode = true
+				codeLang = strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+				emit(openPre(codeLang))
+			} else {
+				inCode = false
+				emit("</code></pre>\n")
+			}
+			continue
+		}
+		if inCode {
+			for _, piece := range splitLong(line) {
+				emit(html.EscapeString(piece) + "\n")
+			}
+			continue
+		}
+		// table: consecutive lines starting with "|" become a monospace block
+		if strings.HasPrefix(trimmed, "|") {
+			j := i
+			var rows []string
+			for j < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[j]), "|") {
+				rows = append(rows, html.EscapeString(strings.TrimSpace(lines[j])))
+				j++
+			}
+			block := "<pre>" + strings.Join(rows, "\n") + "</pre>\n"
+			if len(block) <= maxChunk {
+				emit(block)
+			} else {
+				for _, r := range rows {
+					emit("<pre>" + r + "</pre>\n")
+				}
+			}
+			i = j - 1
+			continue
+		}
+		// blockquote: consecutive "> " lines
+		if quoteRe.MatchString(line) {
+			j := i
+			var rows []string
+			for j < len(lines) && quoteRe.MatchString(lines[j]) {
+				rows = append(rows, inlineMD(quoteRe.FindStringSubmatch(lines[j])[1]))
+				j++
+			}
+			block := "<blockquote>" + strings.Join(rows, "\n") + "</blockquote>\n"
+			if len(block) <= maxChunk {
+				emit(block)
+			} else {
+				for _, r := range rows {
+					emit("<blockquote>" + r + "</blockquote>\n")
+				}
+			}
+			i = j - 1
+			continue
+		}
+		if hrRe.MatchString(line) {
+			emit("──────────\n")
+			continue
+		}
+		for _, piece := range splitLong(line) {
+			emit(inlineMD(piece) + "\n")
+		}
 	}
 	if inCode {
 		cur.WriteString("</code></pre>")
@@ -103,6 +180,8 @@ func inlineMD(line string) string {
 	})
 	line = html.EscapeString(line)
 	line = boldRe.ReplaceAllString(line, "<b>$1</b>")
+	line = boldUnder.ReplaceAllString(line, "$1<b>$2</b>$3")
+	line = strikeRe.ReplaceAllString(line, "<s>$1</s>")
 	line = italicRe.ReplaceAllString(line, "$1<i>$2</i>$3")
 	for i, c := range codes {
 		line = strings.Replace(line, "\x00"+string(rune('A'+i))+"\x00", "<code>"+html.EscapeString(c)+"</code>", 1)

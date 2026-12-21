@@ -3,6 +3,7 @@ package telegram
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestMarkdownChunks(t *testing.T) {
@@ -37,6 +38,34 @@ func TestMarkdownChunksSplitsCodeFences(t *testing.T) {
 		}
 		if strings.Count(c, "<pre>") != strings.Count(c, "</pre>") {
 			t.Errorf("chunk %d has unbalanced pre tags", i)
+		}
+	}
+}
+
+func TestMarkdownExtras(t *testing.T) {
+	md := "> quoted **text**\n> second\n\n| a | b |\n|---|---|\n| 1 | <2> |\n\n~~gone~~ and __strong__\n\n---\n1. one"
+	got := strings.Join(MarkdownChunks(md), "\n")
+	for _, want := range []string{"<blockquote>quoted <b>text</b>\nsecond</blockquote>", "<pre>| a | b |\n|---|---|\n| 1 | &lt;2&gt; |</pre>",
+		"<s>gone</s>", "<b>strong</b>", "──────────", "1. one"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestMarkdownLongLineNoBrokenTags(t *testing.T) {
+	line := strings.Repeat("слово **жирное** `код` ", 400) // ~9k bytes, multibyte
+	for i, c := range MarkdownChunks(line) {
+		if len(c) > 4096 {
+			t.Errorf("chunk %d too long: %d", i, len(c))
+		}
+		if !utf8.ValidString(c) {
+			t.Errorf("chunk %d has invalid utf-8", i)
+		}
+		for _, tag := range []string{"b", "code"} {
+			if strings.Count(c, "<"+tag+">") != strings.Count(c, "</"+tag+">") {
+				t.Errorf("chunk %d: unbalanced <%s>", i, tag)
+			}
 		}
 	}
 }
