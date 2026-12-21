@@ -204,3 +204,82 @@ func PlainChunks(s string) []string {
 	}
 	return out
 }
+
+const richChunk = 30000 // Rich Messages allow 32768 characters
+
+// RichChunks prepares Markdown for sendRichMessage: escapes "$" (it starts
+// inline math there, which would swallow prices like "$5 and $10") outside
+// code, and splits very long texts on line boundaries, re-opening code fences.
+func RichChunks(md string) []string {
+	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	var chunks []string
+	var cur strings.Builder
+	inCode := false
+	fence := ""
+	size := 0
+	flush := func() {
+		if inCode {
+			cur.WriteString("```\n")
+		}
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			chunks = append(chunks, s)
+		}
+		cur.Reset()
+		size = 0
+		if inCode {
+			cur.WriteString(fence + "\n")
+		}
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			if !inCode {
+				inCode, fence = true, trimmed
+			} else {
+				inCode = false
+			}
+		} else if !inCode {
+			line = escapeDollars(line)
+		}
+		for _, piece := range splitRunes(line, richChunk/2) {
+			if size+len(piece)+1 > richChunk {
+				flush()
+			}
+			cur.WriteString(piece + "\n")
+			size += len(piece) + 1
+		}
+	}
+	if s := strings.TrimSpace(cur.String()); s != "" {
+		chunks = append(chunks, s)
+	}
+	return chunks
+}
+
+// escapeDollars escapes "$" outside inline code spans.
+func escapeDollars(line string) string {
+	if !strings.Contains(line, "$") {
+		return line
+	}
+	parts := strings.Split(line, "`")
+	for i := 0; i < len(parts); i += 2 { // even parts are outside code spans
+		parts[i] = strings.ReplaceAll(strings.ReplaceAll(parts[i], `\$`, "$"), "$", `\$`)
+	}
+	return strings.Join(parts, "`")
+}
+
+func splitRunes(s string, max int) []string {
+	if len(s) <= max {
+		return []string{s}
+	}
+	var out []string
+	r := []rune(s)
+	for len(r) > 0 {
+		n := min(len(r), max/4)
+		for n < len(r) && len(string(r[:n+1])) <= max {
+			n++
+		}
+		out = append(out, string(r[:n]))
+		r = r[n:]
+	}
+	return out
+}

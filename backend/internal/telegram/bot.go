@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yank0vy3rdna/orchestra/internal/agent"
@@ -31,6 +32,8 @@ type Bot struct {
 	pending map[string]string // key -> prompt text awaiting project choice
 	later   []func()          // run after the current batch of updates (album captions)
 	lastErr string
+
+	richOff atomic.Bool // sendRichMessage is unavailable (old Bot API / rejected): use classic HTML
 }
 
 func NewBot(st *store.Store, mgr *agent.Manager, log *slog.Logger) *Bot {
@@ -551,7 +554,7 @@ func (b *Bot) TurnFinished(s *store.Session, r agent.TurnResult) {
 	if len(meta) > 0 {
 		head += " · " + strings.Join(meta, " · ")
 	}
-	if r.EarlierText != "" {
+	if r.EarlierText != "" && !b.sendRich(ctx, c, chatID, s.TGThreadID, "**"+t.earlier+"**\n\n"+r.EarlierText, nil) {
 		for i, ch := range MarkdownChunks(r.EarlierText) {
 			if i == 0 {
 				ch = "<b>" + t.earlier + "</b>\n\n" + ch
@@ -601,6 +604,13 @@ func (b *Bot) TurnFinished(s *store.Session, r agent.TurnResult) {
 		if err := c.SendPhotos(ctx, chatID, s.TGThreadID, photos, ""); err != nil {
 			b.log.Warn("telegram send photos", "err", err)
 		}
+	}
+	var kb *Keyboard
+	if len(rows) > 0 {
+		kb = &Keyboard{InlineKeyboard: rows}
+	}
+	if b.sendRich(ctx, c, chatID, s.TGThreadID, "**"+head+"**\n\n"+r.Text, kb) {
+		return
 	}
 	for i, ch := range chunks {
 		o := SendOpts{ThreadID: s.TGThreadID, HTML: true}
@@ -719,6 +729,37 @@ func (b *Bot) ContextCompacted(s *store.Session, trigger string, pre, post int) 
 	}
 	msg := fmt.Sprintf(b.tr().compacted, html.EscapeString(trigger), tok(pre), tok(post))
 	_, _ = c.Send(ctx, chatID, msg, SendOpts{ThreadID: s.TGThreadID, HTML: true})
+}
+
+// sendRich posts markdown as Rich Message(s) (real tables etc.). It reports
+// false when nothing was sent, so the caller can fall back to classic HTML.
+func (b *Bot) sendRich(ctx context.Context, c *Client, chatID, thread int64, md string, kb *Keyboard) bool {
+	if b.richOff.Load() {
+		return false
+	}
+	chunks := RichChunks(md)
+	for i, ch := range chunks {
+		o := SendOpts{ThreadID: thread}
+		if i == len(chunks)-1 {
+			o.Keyboard = kb
+		}
+		if _, err := c.SendRich(ctx, chatID, ch, o); err != nil {
+			b.log.Warn("telegram rich message", "err", err)
+			var ae *APIError
+			if errors.As(err, &ae) && (ae.Code == 404 || strings.Contains(strings.ToLower(ae.Description), "method")) {
+				b.richOff.Store(true)
+			}
+			if i == 0 {
+				return false
+			}
+			// part of the text is already out: finish in classic mode
+			for _, rest := range chunks[i:] {
+				_, _ = c.Send(ctx, chatID, rest, SendOpts{ThreadID: thread})
+			}
+			return true
+		}
+	}
+	return true
 }
 
 func fmtWait(d time.Duration, t texts) string {

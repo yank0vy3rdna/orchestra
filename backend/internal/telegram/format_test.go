@@ -69,3 +69,31 @@ func TestMarkdownLongLineNoBrokenTags(t *testing.T) {
 		}
 	}
 }
+
+func TestRichChunks(t *testing.T) {
+	got := RichChunks("Price $5 and $10, `x=$1`\n\n```sh\necho $HOME\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |")
+	if len(got) != 1 {
+		t.Fatalf("chunks: %d", len(got))
+	}
+	for _, want := range []string{`Price \$5 and \$10, ` + "`x=$1`", "echo $HOME", "| a | b |\n|---|---|"} {
+		if !strings.Contains(got[0], want) {
+			t.Errorf("missing %q in:\n%s", want, got[0])
+		}
+	}
+	// long text is split without losing code fences
+	var b strings.Builder
+	b.WriteString("```go\n")
+	for i := 0; i < 5000; i++ {
+		b.WriteString("fmt.Println(\"некая строка кода\")\n")
+	}
+	b.WriteString("```\n")
+	chunks := RichChunks(b.String())
+	if len(chunks) < 2 {
+		t.Fatalf("expected split, got %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if len(c) > 32768 || !utf8.ValidString(c) || strings.Count(c, "```")%2 != 0 {
+			t.Errorf("chunk %d bad: len=%d fences=%d", i, len(c), strings.Count(c, "```"))
+		}
+	}
+}
