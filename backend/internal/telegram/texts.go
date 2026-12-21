@@ -12,7 +12,7 @@ type texts struct {
 	statusNames                                                                  map[string]string
 	filesInTopic, fileTooLarge, fileSaved                                        string
 	resumed, resumedLimit, pausedLimit, pausedRetry, interrupted2, waitHM, waitM string
-	openPreview                                                                  string
+	openPreview, compacted, earlier                                              string
 }
 
 var en = texts{
@@ -50,6 +50,7 @@ var en = texts{
 	resumedLimit: "▶️ Usage limit has reset — continuing the work.",
 	pausedLimit:  "⏸ <b>Claude subscription limit reached.</b>\nI'll continue automatically at %s UTC (in %s). Nothing to do on your side.\n<i>%s</i>",
 	pausedRetry:  "🔁 Temporary error — retrying in %s (attempt %d/%d).\n<i>%s</i>",
+	compacted:    "🗜 Context compacted (%s): %s → %s tokens. The agent may lose early details.", earlier: "💬 Earlier message in this turn",
 	interrupted2: "♻️ Orchestra restarted while the agent was working — continuing automatically.",
 	waitHM:       "%dh %02dm",
 	waitM:        "%d min",
@@ -93,6 +94,7 @@ var ru = texts{
 	resumedLimit: "▶️ Лимит сброшен — продолжаю работу.",
 	pausedLimit:  "⏸ <b>Лимит подписки Claude исчерпан.</b>\nПродолжу автоматически в %s UTC (через %s), ничего делать не нужно.\n<i>%s</i>",
 	pausedRetry:  "🔁 Временная ошибка — повторю через %s (попытка %d/%d).\n<i>%s</i>",
+	compacted:    "🗜 Контекст сжат (%s): %s → %s токенов. Агент может потерять ранние детали.", earlier: "💬 Более раннее сообщение в этом ходе",
 	interrupted2: "♻️ Orchestra перезапустилась, пока агент работал, — продолжаю автоматически.",
 	waitHM:       "%d ч %02d мин",
 	waitM:        "%d мин",

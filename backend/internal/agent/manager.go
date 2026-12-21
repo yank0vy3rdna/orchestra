@@ -43,21 +43,27 @@ type Notifier interface {
 	TurnPaused(s *store.Session, reason string, until time.Time, attempt int, detail string)
 	// TurnInterrupted: Orchestra restarted while the agent was working.
 	TurnInterrupted(s *store.Session)
+	// ContextCompacted: Claude compacted the conversation (autocompact or /compact).
+	ContextCompacted(s *store.Session, trigger string, preTokens, postTokens int)
 }
 
 var ErrNoClaudeLogin = errors.New("Claude is not logged in (Settings → Claude)")
 
 type TurnResult struct {
-	Text      string  `json:"text"`
-	IsError   bool    `json:"is_error"`
-	CostUSD   float64 `json:"cost_usd"`
-	Duration  int64   `json:"duration_ms"`
-	NumTurns  int     `json:"num_turns"`
-	PRURL     string  `json:"pr_url,omitempty"`
-	Cancelled bool    `json:"cancelled,omitempty"`
-	Images    []int64 `json:"images,omitempty"` // screenshots the agent sent
-	Started   bool    `json:"-"`                // Claude accepted the prompt
-	ResetsAt  int64   `json:"-"`                // unix seconds, from the latest rate_limit_event
+	Text string `json:"text"`
+	// EarlierText is a much longer message the agent wrote earlier in the same
+	// turn when the final text is just a short follow-up (e.g. after a background
+	// task notification). Telegram shows it too, so the real answer isn't lost.
+	EarlierText string  `json:"earlier_text,omitempty"`
+	IsError     bool    `json:"is_error"`
+	CostUSD     float64 `json:"cost_usd"`
+	Duration    int64   `json:"duration_ms"`
+	NumTurns    int     `json:"num_turns"`
+	PRURL       string  `json:"pr_url,omitempty"`
+	Cancelled   bool    `json:"cancelled,omitempty"`
+	Images      []int64 `json:"images,omitempty"` // screenshots the agent sent
+	Started     bool    `json:"-"`                // Claude accepted the prompt
+	ResetsAt    int64   `json:"-"`                // unix seconds, from the latest rate_limit_event
 }
 
 type Manager struct {
@@ -854,7 +860,7 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 			close(errDone)
 		}()
 		gotResult := false
-		var lastText string
+		var lastText, longestText string
 		sc := bufio.NewScanner(proc.Stdout)
 		sc.Buffer(make([]byte, 1024*1024), 32*1024*1024)
 		for sc.Scan() {
@@ -864,14 +870,19 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 			}
 			raw := append([]byte(nil), line...)
 			var head struct {
-				Type      string  `json:"type"`
-				Subtype   string  `json:"subtype"`
-				SessionID string  `json:"session_id"`
-				Result    string  `json:"result"`
-				IsError   bool    `json:"is_error"`
-				Cost      float64 `json:"total_cost_usd"`
-				Duration  int64   `json:"duration_ms"`
-				NumTurns  int     `json:"num_turns"`
+				Type        string  `json:"type"`
+				Subtype     string  `json:"subtype"`
+				SessionID   string  `json:"session_id"`
+				Result      string  `json:"result"`
+				IsError     bool    `json:"is_error"`
+				Cost        float64 `json:"total_cost_usd"`
+				Duration    int64   `json:"duration_ms"`
+				NumTurns    int     `json:"num_turns"`
+				CompactMeta struct {
+					Trigger    string `json:"trigger"`
+					PreTokens  int    `json:"pre_tokens"`
+					PostTokens int    `json:"post_tokens"`
+				} `json:"compact_metadata"`
 				RateLimit struct {
 					ResetsAt int64 `json:"resetsAt"`
 				} `json:"rate_limit_info"`
@@ -891,6 +902,13 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 					res.Started = true
 					_ = m.store.MarkPromptStarted(p.ID)
 				}
+				if head.Subtype == "compact_boundary" {
+					cm := head.CompactMeta
+					m.status(sid, "Context compacted (%s): %d → %d tokens. Earlier details may be summarized.", cm.Trigger, cm.PreTokens, cm.PostTokens)
+					if n := m.getNotifier(); n != nil {
+						go n.ContextCompacted(s, cm.Trigger, cm.PreTokens, cm.PostTokens)
+					}
+				}
 				if head.Subtype == "init" && head.SessionID != "" && head.SessionID != s.ClaudeSessionID {
 					s.ClaudeSessionID = head.SessionID
 					m.update(sid, map[string]any{"claude_session_id": head.SessionID})
@@ -903,6 +921,9 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 				for _, c := range head.Message.Content {
 					if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
 						lastText = c.Text
+						if len(c.Text) > len(longestText) {
+							longestText = c.Text
+						}
 						if u := prRe.FindAllString(c.Text, -1); len(u) > 0 {
 							res.PRURL = u[len(u)-1]
 						}
@@ -922,6 +943,7 @@ func (m *Manager) execTurn(ctx context.Context, sid int64, p *store.Prompt) (Tur
 		if res.Text == "" {
 			res.Text = lastText
 		}
+		res.EarlierText = earlierText(res.Text, longestText)
 		if gotResult {
 			return res, nil
 		}
@@ -1063,4 +1085,17 @@ func newUUID() string {
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// earlierText returns the longest assistant message of a turn when the final
+// text is only a short follow-up to it, otherwise "".
+func earlierText(final, longest string) string {
+	const minLen = 600
+	if longest == "" || longest == final || len(longest) < minLen {
+		return ""
+	}
+	if len([]rune(final))*3 >= len([]rune(longest)) {
+		return ""
+	}
+	return longest
 }

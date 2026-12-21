@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,5 +56,24 @@ func TestParseReset(t *testing.T) {
 	}
 	if w := limitWait("garbage", now); w.Sub(now) != 30*time.Minute {
 		t.Errorf("fallback wait: %v", w.Sub(now))
+	}
+}
+
+func TestEarlierText(t *testing.T) {
+	long := strings.Repeat("план ", 200) // 1000 chars
+	cases := []struct {
+		name, final, longest string
+		want                 bool
+	}{
+		{"short follow-up after long answer", "Жду ответа.", long, true},
+		{"same text", long, long, false},
+		{"no earlier text", "ok", "", false},
+		{"earlier text too short", "ok", "short message", false},
+		{"final is comparable", strings.Repeat("x", 500), long, false},
+	}
+	for _, c := range cases {
+		if got := earlierText(c.final, c.longest) != ""; got != c.want {
+			t.Errorf("%s: got %v want %v", c.name, got, c.want)
+		}
 	}
 }
