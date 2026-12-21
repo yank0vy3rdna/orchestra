@@ -551,6 +551,17 @@ func (b *Bot) TurnFinished(s *store.Session, r agent.TurnResult) {
 	if len(meta) > 0 {
 		head += " · " + strings.Join(meta, " · ")
 	}
+	if r.EarlierText != "" {
+		for i, ch := range MarkdownChunks(r.EarlierText) {
+			if i == 0 {
+				ch = "<b>" + t.earlier + "</b>\n\n" + ch
+			}
+			if _, err := c.Send(ctx, chatID, ch, SendOpts{ThreadID: s.TGThreadID, HTML: true}); err != nil {
+				_, _ = c.Send(ctx, chatID, r.EarlierText, SendOpts{ThreadID: s.TGThreadID})
+				break
+			}
+		}
+	}
 	chunks := MarkdownChunks(r.Text)
 	if len(chunks) == 0 {
 		chunks = []string{""}
@@ -691,6 +702,23 @@ func (b *Bot) TurnInterrupted(s *store.Session) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, _ = c.Send(ctx, chatID, b.tr().interrupted2, SendOpts{ThreadID: s.TGThreadID, HTML: true})
+}
+
+func (b *Bot) ContextCompacted(s *store.Session, trigger string, pre, post int) {
+	c, chatID := b.active()
+	if c == nil || chatID == 0 || s.TGThreadID == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tok := func(n int) string {
+		if n <= 0 {
+			return "?"
+		}
+		return fmt.Sprintf("%dk", (n+500)/1000)
+	}
+	msg := fmt.Sprintf(b.tr().compacted, html.EscapeString(trigger), tok(pre), tok(post))
+	_, _ = c.Send(ctx, chatID, msg, SendOpts{ThreadID: s.TGThreadID, HTML: true})
 }
 
 func fmtWait(d time.Duration, t texts) string {
