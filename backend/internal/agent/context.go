@@ -208,6 +208,9 @@ func (e *sessionEnv) contextPrompt() string {
 	b.WriteString("The user talks to you through a web UI or a Telegram bot and usually is NOT watching in real time, ")
 	b.WriteString("so work autonomously, make reasonable decisions yourself and only ask questions when truly blocked. ")
 	b.WriteString("Reply in the language the user writes in.\n\n")
+	b.WriteString("Format every reply as Markdown: **bold**, *italic*, `inline code`, fenced code blocks with a language, `-` bullet lists, `1.` numbered lists, `#`/`##` headings, `>` quotes and [links](https://…). ")
+	b.WriteString("The web UI renders it, and Telegram shows it as a rich message (GitHub-flavoured Markdown: tables, task lists and footnotes work). Do not write raw HTML. ")
+	b.WriteString("Keep tables narrow (a few short columns). Keep replies concise, put the key result first, and put the PR link on its own line.\n\n")
 
 	b.WriteString("## Project\n")
 	fmt.Fprintf(&b, "- Name: %s\n", p.Name)

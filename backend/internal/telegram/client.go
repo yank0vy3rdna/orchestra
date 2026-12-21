@@ -207,6 +207,20 @@ func (c *Client) Send(ctx context.Context, chatID int64, text string, o SendOpts
 	return &m, c.call(ctx, "sendMessage", p, &m)
 }
 
+// SendRich sends a Rich Message (Bot API 10+): GitHub-flavoured Markdown with
+// real tables, headings, task lists, footnotes and so on.
+func (c *Client) SendRich(ctx context.Context, chatID int64, markdown string, o SendOpts) (*Message, error) {
+	p := map[string]any{"chat_id": chatID, "rich_message": map[string]any{"markdown": markdown}}
+	if o.ThreadID > 0 {
+		p["message_thread_id"] = o.ThreadID
+	}
+	if o.Keyboard != nil {
+		p["reply_markup"] = o.Keyboard
+	}
+	var m Message
+	return &m, c.call(ctx, "sendRichMessage", p, &m)
+}
+
 func (c *Client) EditText(ctx context.Context, chatID, msgID int64, text string, html bool, kb *Keyboard) error {
 	p := map[string]any{"chat_id": chatID, "message_id": msgID, "text": text}
 	if html {
