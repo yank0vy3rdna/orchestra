@@ -534,3 +534,81 @@ func (s *Server) handleDeleteMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	ok(w, map[string]bool{"ok": true})
 }
+
+// ---------------------------------------------------------------- secrets
+
+var secretNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
+
+const maxSecretSize = 64 * 1024
+
+func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
+	list, err := s.store.ListSecrets()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	ok(w, list)
+}
+
+// handleSaveSecret creates or updates a secret. The value is write-only: an
+// empty value on update keeps the stored one. project_ids replaces the links.
+func (s *Server) handleSaveSecret(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name        string  `json:"name"`
+		Description string  `json:"description"`
+		Value       string  `json:"value"`
+		ProjectIDs  []int64 `json:"project_ids"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		fail(w, err)
+		return
+	}
+	x := &store.Secret{Name: strings.TrimSpace(req.Name), Description: strings.TrimSpace(req.Description), Value: req.Value}
+	if r.PathValue("id") != "" {
+		id, err := pathID(r)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		x.ID = id
+	}
+	if !secretNameRe.MatchString(x.Name) {
+		fail(w, badRequest("name must start with a letter and contain only letters, digits, - and _ (max 64)"))
+		return
+	}
+	if x.ID == 0 && x.Value == "" {
+		fail(w, badRequest("value is required"))
+		return
+	}
+	if len(x.Value) > maxSecretSize {
+		fail(w, badRequest("value is too large (max 64 KB)"))
+		return
+	}
+	if err := s.store.SaveSecret(x, req.ProjectIDs); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			fail(w, badRequest("a secret with this name already exists"))
+			return
+		}
+		fail(w, err)
+		return
+	}
+	saved, err := s.store.GetSecret(x.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	ok(w, saved)
+}
+
+func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := s.store.DeleteSecret(id); err != nil {
+		fail(w, err)
+		return
+	}
+	ok(w, map[string]bool{"ok": true})
+}

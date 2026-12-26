@@ -170,7 +170,7 @@ func (r *Runtime) WriteFiles(ctx context.Context, id string, files []File) error
 		}
 		for _, d := range parents {
 			mode := int64(0o755)
-			if strings.HasSuffix(d, "/.ssh") {
+			if strings.HasSuffix(d, "/.ssh") || strings.HasSuffix(d, "/.orchestra/secrets") {
 				mode = 0o700
 			}
 			if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: strings.TrimPrefix(d, "/") + "/", Mode: mode,

@@ -110,6 +110,10 @@ func (s *Server) Handler() http.Handler {
 	a("PUT /api/ssh-keys/{id}", s.handleSaveSSHKey)
 	a("DELETE /api/ssh-keys/{id}", s.handleDeleteSSHKey)
 
+	a("GET /api/secrets", s.handleListSecrets)
+	a("POST /api/secrets", s.handleSaveSecret)
+	a("PUT /api/secrets/{id}", s.handleSaveSecret)
+	a("DELETE /api/secrets/{id}", s.handleDeleteSecret)
 	a("GET /api/mcp", s.handleListMCP)
 	a("POST /api/mcp/test", s.handleTestMCP)
 	a("POST /api/mcp", s.handleSaveMCP)

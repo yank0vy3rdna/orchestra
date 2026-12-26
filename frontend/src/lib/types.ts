@@ -51,6 +51,7 @@ export type Project = {
   effort: string;
   server_ids: number[];
   mcp_ids: number[];
+  secret_ids: number[];
   created_at: number;
   updated_at: number;
 };
@@ -149,4 +150,14 @@ export type Preview = {
   slug: string;
   url: string;
   expires_at: number;
+};
+
+export type Secret = {
+  id: number;
+  name: string;
+  description: string;
+  project_ids: number[];
+  used_by: string[];
+  created_at: number;
+  updated_at: number;
 };

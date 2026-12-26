@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import type { MCPServer, Project, RepoInfo, Server, Settings } from "@/lib/types";
+import type { MCPServer, Project, RepoInfo, Secret, Server, Settings } from "@/lib/types";
 import { ModelPicker } from "./ModelPicker";
 import { Alert, Badge, Button, Checkbox, Field, Input, Modal, Spinner, Textarea, Toggle } from "./ui";
 
@@ -21,13 +21,15 @@ const empty: Omit<Project, "id" | "created_at" | "updated_at"> = {
   effort: "",
   server_ids: [],
   mcp_ids: [],
+  secret_ids: [],
 };
 
 export function ProjectForm({ project, onSaved, onCancel, compact }: { project?: Project; onSaved: (p: Project) => void; onCancel?: () => void; compact?: boolean }) {
   const { t } = useI18n();
-  const [form, setForm] = useState({ ...empty, ...project });
+  const [form, setForm] = useState({ ...empty, ...project, secret_ids: project?.secret_ids ?? [] });
   const [servers, setServers] = useState<Server[]>([]);
   const [mcp, setMcp] = useState<MCPServer[]>([]);
+  const [secrets, setSecrets] = useState<Secret[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [picker, setPicker] = useState(false);
@@ -39,13 +41,14 @@ export function ProjectForm({ project, onSaved, onCancel, compact }: { project?:
   useEffect(() => {
     api<Server[]>("/api/servers").then(setServers).catch(() => {});
     api<MCPServer[]>("/api/mcp").then(setMcp).catch(() => {});
+    api<Secret[]>("/api/secrets").then(setSecrets).catch(() => {});
     api<Settings>("/api/settings")
       .then((s) => setGlobalModel({ model: s.default_model, effort: s.default_effort }))
       .catch(() => {});
   }, []);
 
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const toggleId = (k: "server_ids" | "mcp_ids", id: number, on: boolean) =>
+  const toggleId = (k: "server_ids" | "mcp_ids" | "secret_ids", id: number, on: boolean) =>
     setForm((f) => ({ ...f, [k]: on ? [...f[k], id] : f[k].filter((x) => x !== id) }));
 
   const submit = async (e: React.FormEvent) => {
@@ -196,6 +199,27 @@ export function ProjectForm({ project, onSaved, onCancel, compact }: { project?:
                   </Checkbox>
                 ),
               )}
+            </div>
+          )}
+        </div>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-medium">{t("projects.secrets")}</span>
+            <Link href="/secrets/" className="text-xs text-muted underline hover:text-fg">
+              {t("projects.manageSecrets")}
+            </Link>
+          </div>
+          <p className="text-xs text-muted">{t("projects.secretsHint")}</p>
+          {secrets.length === 0 ? (
+            <p className="text-sm text-muted">{t("projects.noSecrets")}</p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {secrets.map((x) => (
+                <Checkbox key={x.id} checked={form.secret_ids.includes(x.id)} onChange={(v) => toggleId("secret_ids", x.id, v)}>
+                  <span className="font-mono font-medium">{x.name}</span>
+                  {x.description && <span className="block truncate text-xs text-muted">{x.description}</span>}
+                </Checkbox>
+              ))}
             </div>
           )}
         </div>
