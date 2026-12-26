@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { Boxes, FolderGit2, KeyRound, LayoutDashboard, LogOut, Menu, Plug, Server, Settings, X } from "lucide-react";
+import { Boxes, FolderGit2, KeyRound, LayoutDashboard, Lock, LogOut, Menu, Plug, Server, Settings, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
@@ -118,6 +118,7 @@ function Sidebar({ onClose }: { onClose: () => void }) {
     { href: "/servers", label: t("nav.servers"), icon: Server },
     { href: "/ssh-keys", label: t("nav.keys"), icon: KeyRound },
     { href: "/mcp", label: t("nav.mcp"), icon: Plug },
+    { href: "/secrets", label: t("nav.secrets"), icon: Lock },
     { href: "/settings", label: t("nav.settings"), icon: Settings },
   ];
   const changeLocale = async (l: Locale) => {

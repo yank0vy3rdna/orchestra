@@ -15,6 +15,7 @@ const (
 	orchestraDir = docker.AgentHome + "/.orchestra"
 	contextFile  = orchestraDir + "/context.md"
 	mcpFile      = orchestraDir + "/mcp.json"
+	secretsDir   = orchestraDir + "/secrets"
 	pidFile      = "/tmp/orchestra-turn.pid"
 )
 
@@ -26,6 +27,7 @@ type sessionEnv struct {
 	Repo    gh.Repo
 	Servers []*store.Server
 	MCP     []*store.MCPServer
+	Secrets []*store.Secret
 	Claude  string // oauth token
 	GHToken string
 	SSHKey  string
@@ -53,8 +55,12 @@ func (m *Manager) loadEnv(s *store.Session) (*sessionEnv, error) {
 	if err != nil {
 		return nil, err
 	}
+	secrets, err := m.store.ProjectSecrets(p.ID)
+	if err != nil {
+		return nil, err
+	}
 	e := &sessionEnv{
-		Session: s, Project: p, Servers: servers, MCP: mcp,
+		Session: s, Project: p, Servers: servers, MCP: mcp, Secrets: secrets,
 		Claude:  m.store.Get(store.KeyClaudeToken),
 		GHToken: m.store.Get(store.KeyGitHubToken),
 		SSHKey:  m.store.Get(store.KeyGitHubSSHPriv),
@@ -122,6 +128,8 @@ func slug(s string) string {
 	return s
 }
 
+func secretPath(sec *store.Secret) string { return secretsDir + "/" + sec.Name }
+
 func serverAlias(sv *store.Server) string { return slug(sv.Name) }
 
 // files returns the config files synced into the container.
@@ -162,6 +170,9 @@ func (e *sessionEnv) files() ([]docker.File, error) {
 		return nil, err
 	}
 	files = append(files, docker.File{Path: mcpFile, Content: mcpJSON, Mode: 0o600})
+	for _, sec := range e.Secrets {
+		files = append(files, docker.File{Path: secretPath(sec), Content: []byte(sec.Value), Mode: 0o600})
+	}
 	files = append(files, docker.File{Path: contextFile, Content: []byte(e.contextPrompt())})
 	files = append(files,
 		docker.File{Path: home + "/.local/bin/orchestra-preview", Content: []byte(previewScript), Mode: 0o755},
@@ -268,6 +279,21 @@ func (e *sessionEnv) contextPrompt() string {
 			fmt.Fprintf(&b, "- `ssh %s` → %s@%s:%d", serverAlias(sv), sv.Username, sv.Host, sv.Port)
 			if sv.Description != "" {
 				fmt.Fprintf(&b, " — %s", strings.TrimSpace(sv.Description))
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString("\n")
+	}
+
+	if len(e.Secrets) > 0 {
+		b.WriteString("## Secrets\n")
+		b.WriteString("The user gave this project access to the secrets below (API keys, tokens…). Each one is a file with the value only; read it when you need it, e.g. `KEY=$(cat <path>)`. ")
+		b.WriteString("Never print a secret's value, never write it into the repository, logs, commit messages, PR text or your replies, and don't pass it on the command line of shared processes if an env var or stdin works. ")
+		b.WriteString("Use a secret only for what its description says.\n")
+		for _, sec := range e.Secrets {
+			fmt.Fprintf(&b, "- `%s` — file `%s`", sec.Name, secretPath(sec))
+			if sec.Description != "" {
+				fmt.Fprintf(&b, " — %s", strings.TrimSpace(sec.Description))
 			}
 			b.WriteString("\n")
 		}

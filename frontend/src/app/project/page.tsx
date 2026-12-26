@@ -1,13 +1,13 @@
 "use client";
 
-import { ExternalLink, Plug, Plus, Server as ServerIcon, Settings } from "lucide-react";
+import { ExternalLink, Lock, Plug, Plus, Server as ServerIcon, Settings } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { NewSessionModal, SessionList } from "@/components/SessionList";
 import { Alert, Badge, Button, Card, EmptyState, PageHeader, Spinner } from "@/components/ui";
 import { useLiveSessions, useLoad, useQueryParam } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
-import type { MCPServer, Project, Server } from "@/lib/types";
+import type { MCPServer, Project, Secret, Server } from "@/lib/types";
 
 export default function ProjectPage() {
   const { t } = useI18n();
@@ -16,6 +16,7 @@ export default function ProjectPage() {
   const { data: project, error } = useLoad<Project>(id ? `/api/projects/${id}` : null);
   const { data: servers } = useLoad<Server[]>("/api/servers");
   const { data: mcp } = useLoad<MCPServer[]>("/api/mcp");
+  const { data: secrets } = useLoad<Secret[]>("/api/secrets");
   const { sessions } = useLiveSessions(id, id !== undefined);
   const [open, setOpen] = useState(false);
 
@@ -23,6 +24,7 @@ export default function ProjectPage() {
   if (!project) return <div className="p-6"><Spinner /></div>;
 
   const projServers = (servers ?? []).filter((s) => project.server_ids.includes(s.id));
+  const projSecrets = (secrets ?? []).filter((x) => (project.secret_ids ?? []).includes(x.id));
   const projMcp = (mcp ?? []).filter((m) => m.enabled && (m.global || project.mcp_ids.includes(m.id)));
 
   return (
@@ -87,6 +89,20 @@ export default function ProjectPage() {
               <div className="flex flex-wrap gap-1.5">
                 {projMcp.map((m) => (
                   <Badge key={m.id}>{m.name}</Badge>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-xs uppercase tracking-wider text-muted">
+              <Lock className="size-3.5" /> {t("projects.secrets")}
+            </div>
+            {projSecrets.length === 0 ? (
+              <p className="text-sm text-muted">—</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {projSecrets.map((x) => (
+                  <Badge key={x.id}>{x.name}</Badge>
                 ))}
               </div>
             )}

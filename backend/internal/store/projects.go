@@ -18,6 +18,7 @@ type Project struct {
 	Effort        string  `json:"effort"`
 	ServerIDs     []int64 `json:"server_ids"`
 	MCPIDs        []int64 `json:"mcp_ids"`
+	SecretIDs     []int64 `json:"secret_ids"`
 	CreatedAt     int64   `json:"created_at"`
 	UpdatedAt     int64   `json:"updated_at"`
 }
@@ -74,7 +75,10 @@ func (s *Store) loadProjectLinks(p *Project) error {
 	if p.ServerIDs, err = s.ids(`SELECT server_id FROM project_servers WHERE project_id = ? ORDER BY server_id`, p.ID); err != nil {
 		return err
 	}
-	p.MCPIDs, err = s.ids(`SELECT mcp_id FROM project_mcp WHERE project_id = ? ORDER BY mcp_id`, p.ID)
+	if p.MCPIDs, err = s.ids(`SELECT mcp_id FROM project_mcp WHERE project_id = ? ORDER BY mcp_id`, p.ID); err != nil {
+		return err
+	}
+	p.SecretIDs, err = s.ids(`SELECT secret_id FROM project_secrets WHERE project_id = ? ORDER BY secret_id`, p.ID)
 	return err
 }
 
@@ -137,6 +141,17 @@ func (s *Store) SaveProject(p *Project) error {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO project_mcp (project_id, mcp_id) VALUES (?, ?)`, p.ID, mid); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.Exec(`DELETE FROM project_secrets WHERE project_id = ?`, p.ID); err != nil {
+		return err
+	}
+	for _, sid := range p.SecretIDs {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO project_secrets (project_id, secret_id) VALUES (?, ?)`, p.ID, sid); err != nil {
+			return err
+		}
+	}
+	if p.SecretIDs == nil {
+		p.SecretIDs = []int64{}
 	}
 	if p.ServerIDs == nil {
 		p.ServerIDs = []int64{}

@@ -201,3 +201,65 @@ func TestRecoverAfterRestartResumes(t *testing.T) {
 		t.Fatal("not_before ignored")
 	}
 }
+
+func TestSecretsLinkedToProjects(t *testing.T) {
+	s := newStore(t)
+	p1 := &Project{Name: "one", DockerEnabled: true}
+	p2 := &Project{Name: "two", DockerEnabled: true}
+	for _, p := range []*Project{p1, p2} {
+		if err := s.SaveProject(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sec := &Secret{Name: "STRIPE_KEY", Description: "payments", Value: "sk_live_123"}
+	if err := s.SaveSecret(sec, []int64{p1.ID}); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := s.db.QueryRow(`SELECT value_enc FROM secrets WHERE id = ?`, sec.ID).Scan(&raw); err != nil || raw == "" || raw == "sk_live_123" {
+		t.Fatalf("value must be encrypted at rest: %q %v", raw, err)
+	}
+	got, err := s.ProjectSecrets(p1.ID)
+	if err != nil || len(got) != 1 || got[0].Value != "sk_live_123" {
+		t.Fatalf("project 1 secrets: %+v %v", got, err)
+	}
+	if got, _ := s.ProjectSecrets(p2.ID); len(got) != 0 {
+		t.Fatalf("project 2 must not see the secret: %+v", got)
+	}
+	if pr, _ := s.GetProject(p1.ID); len(pr.SecretIDs) != 1 || pr.SecretIDs[0] != sec.ID {
+		t.Fatalf("project secret_ids: %+v", pr.SecretIDs)
+	}
+	// update without a value keeps it; links are replaced
+	if err := s.SaveSecret(&Secret{ID: sec.ID, Name: "STRIPE_KEY", Description: "new"}, []int64{p2.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.ProjectSecrets(p1.ID); len(got) != 0 {
+		t.Fatal("link to project 1 must be gone")
+	}
+	got, _ = s.ProjectSecrets(p2.ID)
+	if len(got) != 1 || got[0].Value != "sk_live_123" || got[0].Description != "new" {
+		t.Fatalf("after update: %+v", got)
+	}
+	// linking from the project side
+	p1.SecretIDs = []int64{sec.ID}
+	if err := s.SaveProject(p1); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := s.ListSecrets()
+	if len(list) != 1 || len(list[0].ProjectIDs) != 2 || len(list[0].UsedBy) != 2 {
+		t.Fatalf("list: %+v", list)
+	}
+	// deleting a project or a secret removes the links
+	if err := s.DeleteProject(p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = s.ListSecrets(); len(list[0].ProjectIDs) != 1 {
+		t.Fatalf("link must cascade: %+v", list[0])
+	}
+	if err := s.DeleteSecret(sec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if pr, _ := s.GetProject(p1.ID); len(pr.SecretIDs) != 0 {
+		t.Fatalf("project still links the deleted secret: %+v", pr.SecretIDs)
+	}
+}

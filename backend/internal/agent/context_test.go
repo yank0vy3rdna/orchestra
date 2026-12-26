@@ -19,10 +19,17 @@ func TestContextAndFiles(t *testing.T) {
 			{ID: 3, Name: "Prod Web", Host: "10.0.0.5", Port: 2222, Username: "deploy", KeyID: 9, PrivateKey: "PRIVATE", Description: "nginx + app"},
 			{ID: 4, Name: "Prod DB", Host: "10.0.0.6", Port: 22, Username: "root", KeyID: 9, PrivateKey: "PRIVATE"},
 		},
-		MCP:    []*store.MCPServer{{Name: "sentry", Transport: "http", URL: "https://mcp.sentry.dev/mcp", Headers: map[string]string{"Authorization": "Bearer x"}}},
-		SSHKey: "GHKEY", GHToken: "ghp_x", Claude: "sk-ant-oat01-x", Author: "Me", Email: "me@x",
+		MCP:     []*store.MCPServer{{Name: "sentry", Transport: "http", URL: "https://mcp.sentry.dev/mcp", Headers: map[string]string{"Authorization": "Bearer x"}}},
+		Secrets: []*store.Secret{{Name: "STRIPE_KEY", Description: "Stripe API, read-only", Value: "sk_live_SECRETVALUE"}},
+		SSHKey:  "GHKEY", GHToken: "ghp_x", Claude: "sk-ant-oat01-x", Author: "Me", Email: "me@x",
 	}
 	prompt := e.contextPrompt()
+	if !strings.Contains(prompt, "`STRIPE_KEY`") || !strings.Contains(prompt, "/home/agent/.orchestra/secrets/STRIPE_KEY") || !strings.Contains(prompt, "Stripe API, read-only") {
+		t.Errorf("prompt must list the secret with its description and path:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "SECRETVALUE") {
+		t.Error("secret value leaked into the prompt")
+	}
 	for _, want := range []string{"acme/shop", "agent/s7-", "gh pr create", "ssh prod-web", "deploy@10.0.0.5:2222", "Use pnpm.", "sentry", "Docker daemon"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("context prompt missing %q", want)
@@ -35,6 +42,9 @@ func TestContextAndFiles(t *testing.T) {
 	byPath := map[string]string{}
 	for _, f := range files {
 		byPath[f.Path] = string(f.Content)
+	}
+	if byPath["/home/agent/.orchestra/secrets/STRIPE_KEY"] != "sk_live_SECRETVALUE" {
+		t.Error("secret file not written")
 	}
 	cfg := byPath["/home/agent/.ssh/config"]
 	if !strings.Contains(cfg, "Host prod-web") || !strings.Contains(cfg, "Port 2222") || strings.Count(cfg, "IdentityFile ~/.ssh/key_9") != 2 {
